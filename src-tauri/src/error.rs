@@ -22,6 +22,7 @@ pub enum ErrorCode {
     StagingVanillaMismatch,
     StagingConflict,
     StagingIoFailed,
+    GameRunning,
     Win32ApiError,
 }
 
@@ -114,6 +115,7 @@ mod tests {
             ),
             (ErrorCode::StagingConflict, "STAGING_CONFLICT"),
             (ErrorCode::StagingIoFailed, "STAGING_IO_FAILED"),
+            (ErrorCode::GameRunning, "GAME_RUNNING"),
             (ErrorCode::Win32ApiError, "WIN32_API_ERROR"),
         ];
 

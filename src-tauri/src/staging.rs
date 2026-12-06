@@ -190,11 +190,13 @@ pub(crate) fn hard_link_paths(original: &Path, link: &Path) -> std::io::Result<(
 }
 
 #[tauri::command]
-pub fn get_staging_status(
-    state: tauri::State<'_, AppState>,
-) -> Result<StagingStatus, LauncherError> {
-    let game_dir = crate::require_pinned_game_dir(&state)?;
-    get_staging_status_with(&game_dir, &VANILLA_MIX_FILES)
+pub async fn get_staging_status(app: tauri::AppHandle) -> Result<StagingStatus, LauncherError> {
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let game_dir = crate::require_pinned_game_dir(&state)?;
+        get_staging_status_with(&game_dir, &VANILLA_MIX_FILES)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -853,16 +855,10 @@ where
     target_tmp_guard.disarm();
 
     let staging_file = staging_dir.join(spec.relative_path);
-    if staging_file.exists() {
-        let mut staging_ro_guard = FileReadOnlyGuard::clear_if_readonly(&staging_file)
-            .ok()
-            .flatten();
-        if std::fs::remove_file(&staging_file).is_ok()
-            && let Some(guard) = staging_ro_guard.as_mut()
-        {
-            guard.disarm();
-        }
-    }
+    crate::win32_raii::remove_file_if_exists_clearing_readonly(
+        &staging_file,
+        ErrorCode::StagingIoFailed,
+    )?;
 
     manifest
         .entries
@@ -1354,5 +1350,205 @@ mod tests {
         assert!(status.entries.is_empty());
         assert_eq!(fs::read(&target).expect("read restored"), vanilla_bytes);
         assert!(!staging_file.exists());
+    }
+
+    #[test]
+    fn stage_mod_file_rejects_invalid_targets_game_running_err_corrupt_backup_and_non_fallback_hardlink()
+     {
+        let dir = TempDirGuard::new("stage_neg");
+        let mod_dir = TempDirGuard::new("stage_neg_mod");
+        let vanilla_bytes = b"vanilla-cars-neg";
+        let catalog = [MixFileSpec {
+            relative_path: "Cars.mix",
+            vanilla_sha256: Box::leak(sha256_hex(vanilla_bytes).into_boxed_str()),
+        }];
+        write_test_file(&dir.path().join("MIXFILES.LST"), b"Cars.mix\n");
+        let mod_file = mod_dir.path().join("Cars.mix");
+        write_test_file(&mod_file, b"mod-cars");
+
+        for bad_target in ["", "   ", "../Cars.mix", "Cars\n.mix", "Unlisted.mix"] {
+            let err = stage_mod_file_with(
+                dir.path(),
+                bad_target,
+                &mod_file.to_string_lossy(),
+                &catalog,
+                || Ok(false),
+                hard_link_paths,
+            )
+            .expect_err("invalid target must fail");
+            assert_eq!(err.code, ErrorCode::StagingConflict);
+        }
+
+        let probe_err = stage_mod_file_with(
+            dir.path(),
+            "Cars.mix",
+            &mod_file.to_string_lossy(),
+            &catalog,
+            || {
+                Err(LauncherError::new(
+                    ErrorCode::Win32ApiError,
+                    "snapshot failed",
+                ))
+            },
+            hard_link_paths,
+        )
+        .expect_err("is_game_running Err must propagate");
+        assert_eq!(probe_err.code, ErrorCode::Win32ApiError);
+
+        // Missing target without backup -> StagingVanillaMismatch
+        let missing_err = stage_mod_file_with(
+            dir.path(),
+            "Cars.mix",
+            &mod_file.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect_err("missing target without backup");
+        assert_eq!(missing_err.code, ErrorCode::StagingVanillaMismatch);
+
+        // Corrupt existing backup -> StagingVanillaMismatch
+        let backup = dir
+            .path()
+            .join("_wrc4_launcher")
+            .join("vanilla_backup")
+            .join("Cars.mix.vanilla");
+        write_test_file(&backup, b"corrupt-backup");
+        let corrupt_bak_err = stage_mod_file_with(
+            dir.path(),
+            "Cars.mix",
+            &mod_file.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect_err("corrupt backup must fail");
+        assert_eq!(corrupt_bak_err.code, ErrorCode::StagingVanillaMismatch);
+
+        // Mod source pointing inside backup or _wrc4_launcher -> StagingConflict
+        let _ = fs::remove_file(&backup);
+        write_test_file(&dir.path().join("Cars.mix"), vanilla_bytes);
+        write_test_file(&backup, vanilla_bytes);
+        let self_bak_err = stage_mod_file_with(
+            dir.path(),
+            "Cars.mix",
+            &backup.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect_err("mod source in backup_path must fail");
+        assert_eq!(self_bak_err.code, ErrorCode::StagingConflict);
+
+        let meta_mod = dir.path().join("_wrc4_launcher").join("custom.mix");
+        write_test_file(&meta_mod, b"mod");
+        let meta_err = stage_mod_file_with(
+            dir.path(),
+            "Cars.mix",
+            &meta_mod.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect_err("mod source in _wrc4_launcher must fail");
+        assert_eq!(meta_err.code, ErrorCode::StagingConflict);
+
+        // Non-fallback hardlink error (raw_os_error(5) ACCESS_DENIED) -> StagingIoFailed
+        let hl_err = stage_mod_file_with(
+            dir.path(),
+            "Cars.mix",
+            &mod_file.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            |_, _| Err(std::io::Error::from_raw_os_error(5)),
+        )
+        .expect_err("non-fallback hardlink error must fail");
+        assert_eq!(hl_err.code, ErrorCode::StagingIoFailed);
+    }
+
+    #[test]
+    fn restore_vanilla_file_handles_missing_corrupt_backup_recreates_parent_and_propagates_staging_rm_err()
+     {
+        let dir = TempDirGuard::new("restore_neg");
+        let vanilla_bytes = b"vanilla-finland-neg";
+        let catalog = [MixFileSpec {
+            relative_path: r"Tracks\Finland.mix",
+            vanilla_sha256: Box::leak(sha256_hex(vanilla_bytes).into_boxed_str()),
+        }];
+        write_test_file(&dir.path().join("MIXFILES.LST"), b"Tracks\\Finland.mix\n");
+
+        // Missing backup -> StagingVanillaMismatch
+        let missing_err =
+            restore_vanilla_file_with(dir.path(), r"Tracks\Finland.mix", &catalog, || Ok(false))
+                .expect_err("missing backup");
+        assert_eq!(missing_err.code, ErrorCode::StagingVanillaMismatch);
+
+        // Corrupt backup -> StagingVanillaMismatch
+        let backup = dir
+            .path()
+            .join("_wrc4_launcher")
+            .join("vanilla_backup")
+            .join("Tracks")
+            .join("Finland.mix.vanilla");
+        write_test_file(&backup, b"corrupt");
+        let corrupt_err =
+            restore_vanilla_file_with(dir.path(), r"Tracks\Finland.mix", &catalog, || Ok(false))
+                .expect_err("corrupt backup");
+        assert_eq!(corrupt_err.code, ErrorCode::StagingVanillaMismatch);
+
+        // Valid backup recreates missing Tracks\ parent dir
+        write_test_file(&backup, vanilla_bytes);
+        let target = dir.path().join("Tracks").join("Finland.mix");
+        assert!(!target.parent().expect("parent").exists());
+        restore_vanilla_file_with(dir.path(), r"Tracks\Finland.mix", &catalog, || Ok(false))
+            .expect("recreates Tracks parent and restores");
+        assert_eq!(fs::read(&target).expect("read restored"), vanilla_bytes);
+
+        // F-33: staging file removal failure (directory at staging_file) propagates Err without clearing manifest
+        let staging_dir = dir.path().join("_wrc4_launcher").join("staging");
+        let staging_file = staging_dir.join("Tracks").join("Finland.mix");
+        fs::create_dir_all(&staging_file).expect("create dir at staging_file");
+
+        let manifest_path = dir
+            .path()
+            .join("_wrc4_launcher")
+            .join("staging_manifest.json");
+        let seeded_manifest = StagingManifest {
+            schema_version: STAGING_MANIFEST_SCHEMA_VERSION,
+            game_dir: dir.path().to_string_lossy().into_owned(),
+            staging_dir: staging_dir.to_string_lossy().into_owned(),
+            backup_dir: dir
+                .path()
+                .join("_wrc4_launcher")
+                .join("vanilla_backup")
+                .to_string_lossy()
+                .into_owned(),
+            entries: vec![StagingEntry {
+                relative_path: r"Tracks\Finland.mix".to_string(),
+                vanilla_sha256: catalog[0].vanilla_sha256.to_string(),
+                deployed_sha256: "abc".to_string(),
+                backup_rel_path: r"Tracks\Finland.mix.vanilla".to_string(),
+                deploy_mode: DeployMode::Copy,
+            }],
+        };
+        save_manifest(&manifest_path, &seeded_manifest).expect("seed manifest");
+
+        let rm_err =
+            restore_vanilla_file_with(dir.path(), r"Tracks\Finland.mix", &catalog, || Ok(false))
+                .expect_err("F-33: staging removal failure must propagate");
+        assert_eq!(rm_err.code, ErrorCode::StagingIoFailed);
+
+        let after = load_or_default_manifest(
+            dir.path(),
+            &staging_dir,
+            &dir.path().join("_wrc4_launcher").join("vanilla_backup"),
+            &manifest_path,
+        )
+        .expect("reload manifest");
+        assert_eq!(
+            after.entries.len(),
+            1,
+            "manifest must not be cleared when staging file removal fails"
+        );
     }
 }

@@ -483,4 +483,110 @@ mod tests {
         assert_eq!(extracted.bytes, dll_bytes);
         assert_eq!(extracted.sha256, compute_sha256_hex(dll_bytes));
     }
+
+    #[test]
+    fn validate_archive_entry_path_rejects_disallowed_forms() {
+        for bad in [
+            "",
+            ".",
+            "./d3d9.dll",
+            "dxvk\\..\\d3d9.dll",
+            "C:\\d3d9.dll",
+            "\\d3d9.dll",
+        ] {
+            let err = validate_archive_entry_path(Path::new(bad))
+                .expect_err(&format!("must reject `{bad}`"));
+            assert_eq!(err.code, ErrorCode::ArchiveInvalid);
+        }
+    }
+
+    #[test]
+    fn extract_dxvk_rejects_hardlink_directory_missing_corrupt_and_oversized_entry() {
+        // Hardlink
+        let hardlink_tar = build_tar_gz(&[("dxvk-3.2/x32/d3d9.dll", EntryType::Link, &[])]);
+        let hash = compute_sha256_hex(&hardlink_tar);
+        assert_eq!(
+            extract_dxvk_d3d9_from_tar_gz(&hardlink_tar, &hash, "dxvk-3.2/x32/d3d9.dll")
+                .expect_err("hardlink")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+
+        // Directory matching expected_entry
+        let dir_tar = build_tar_gz(&[("dxvk-3.2/x32/d3d9.dll", EntryType::Directory, &[])]);
+        let dir_hash = compute_sha256_hex(&dir_tar);
+        assert_eq!(
+            extract_dxvk_d3d9_from_tar_gz(&dir_tar, &dir_hash, "dxvk-3.2/x32/d3d9.dll")
+                .expect_err("directory entry")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+
+        // Missing expected_entry
+        let missing_tar = build_tar_gz(&[("dxvk-3.2/x64/d3d9.dll", EntryType::Regular, b"x64")]);
+        let missing_hash = compute_sha256_hex(&missing_tar);
+        assert_eq!(
+            extract_dxvk_d3d9_from_tar_gz(&missing_tar, &missing_hash, "dxvk-3.2/x32/d3d9.dll")
+                .expect_err("missing entry")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+
+        // Corrupt gzip/tar with valid SHA-256
+        let corrupt = b"not-valid-gzip";
+        let corrupt_hash = compute_sha256_hex(corrupt);
+        assert_eq!(
+            extract_dxvk_d3d9_from_tar_gz(corrupt, &corrupt_hash, "dxvk-3.2/x32/d3d9.dll")
+                .expect_err("corrupt gzip")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+
+        // Entry header size > MAX_DXVK_DOWNLOAD_BYTES
+        let mut raw_tar = Vec::new();
+        let mut header = Header::new_gnu();
+        header.set_path("dxvk-3.2/x32/d3d9.dll").expect("path");
+        header.set_entry_type(EntryType::Regular);
+        header.set_size(MAX_DXVK_DOWNLOAD_BYTES + 1);
+        header.set_mode(0o644);
+        header.set_cksum();
+        raw_tar.extend_from_slice(header.as_bytes());
+        raw_tar.extend_from_slice(&[0u8; 1024]);
+        let mut gz_enc = GzEncoder::new(Vec::new(), Compression::default());
+        std::io::Write::write_all(&mut gz_enc, &raw_tar).expect("write raw tar");
+        let oversized_gz = gz_enc.finish().expect("finish gz");
+        let oversized_hash = compute_sha256_hex(&oversized_gz);
+        assert_eq!(
+            extract_dxvk_d3d9_from_tar_gz(&oversized_gz, &oversized_hash, "dxvk-3.2/x32/d3d9.dll")
+                .expect_err("oversized entry")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+    }
+
+    #[test]
+    fn verify_sha256_hex_accepts_uppercase_hex() {
+        let data = b"dxvk-sha-check";
+        let upper = compute_sha256_hex(data).to_ascii_uppercase();
+        assert!(verify_sha256_hex(data, &upper).is_ok());
+    }
+
+    #[test]
+    fn rejects_more_than_five_redirects() {
+        let responses = (0..7)
+            .map(|i| {
+                http_response(
+                    "302 Found",
+                    &[("Location", &format!("https://example.com/hop/{i}"))],
+                    b"",
+                )
+            })
+            .collect();
+        let connector = MockConnector::with_responses(responses);
+        let agent = Agent::with_parts(build_agent_config(), connector, MockResolver);
+
+        let err = download_bytes_with_agent(&agent, "https://example.com/start")
+            .expect_err("too many redirects");
+        assert_eq!(err.code, ErrorCode::NetworkFailed);
+    }
 }

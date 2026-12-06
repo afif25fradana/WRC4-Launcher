@@ -785,4 +785,120 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn parse_config_ini_rejects_empty_malformed_and_invalid_values() {
+        let malformed_cases: &[&[u8]] = &[
+            b"",
+            b"[]\r\n",
+            b"[Language]\r\nLanguageID\r\n",
+            b"LanguageID=1\r\n[Language]\r\n",
+            b"[Language]\r\n=1\r\n",
+            b"[Language]\r\nLanguageID=1\r\n[Video Configuration]\r\nDeviceID=0\r\nWideScreen=maybe\r\nWindowed=0\r\nTripleMonitor=0\r\nVSync=0\r\nMultisampleQuality=0\r\nWidth=800\r\nHeight=600\r\nRefreshRate=60\r\n[Audio Configuration]\r\nDeviceID=0\r\nVoices=32\r\nMute=0\r\nSpeakers=Stereo",
+            b"[Language]\r\nLanguageID=abc\r\n[Video Configuration]\r\nDeviceID=0\r\nWideScreen=1\r\nWindowed=0\r\nTripleMonitor=0\r\nVSync=0\r\nMultisampleQuality=0\r\nWidth=800\r\nHeight=600\r\nRefreshRate=60\r\n[Audio Configuration]\r\nDeviceID=0\r\nVoices=32\r\nMute=0\r\nSpeakers=Stereo",
+            b"[Language]\r\nLanguageID=1\r\n[Video Configuration]\r\nDeviceID=0\r\nWideScreen=1\r\nWindowed=0\r\nTripleMonitor=0\r\nVSync=0\r\nMultisampleQuality=0\r\nWidth=800\r\nHeight=600\r\n[Audio Configuration]\r\nDeviceID=0\r\nVoices=32\r\nMute=0\r\nSpeakers=Stereo",
+        ];
+
+        for bytes in malformed_cases {
+            let err = parse_config_ini(bytes).expect_err("malformed ini must fail");
+            assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+        }
+    }
+
+    #[test]
+    fn validate_config_for_write_rejects_zero_dimensions_and_control_chars_in_speakers() {
+        let (_, base) = parse_config_ini(VANILLA_247_BYTES).expect("parse");
+
+        let zero_w = Wrc4Config {
+            width: 0,
+            ..base.clone()
+        };
+        assert_eq!(
+            validate_config_for_write(&zero_w)
+                .expect_err("width=0")
+                .code,
+            ErrorCode::ConfigWriteFailed
+        );
+
+        let zero_h = Wrc4Config {
+            height: 0,
+            ..base.clone()
+        };
+        assert_eq!(
+            validate_config_for_write(&zero_h)
+                .expect_err("height=0")
+                .code,
+            ErrorCode::ConfigWriteFailed
+        );
+
+        let zero_rr = Wrc4Config {
+            refresh_rate: 0,
+            ..base.clone()
+        };
+        assert_eq!(
+            validate_config_for_write(&zero_rr)
+                .expect_err("refresh_rate=0")
+                .code,
+            ErrorCode::ConfigWriteFailed
+        );
+
+        let nul_speakers = Wrc4Config {
+            speakers: "Stereo\0".to_string(),
+            ..base.clone()
+        };
+        assert_eq!(
+            validate_config_for_write(&nul_speakers)
+                .expect_err("nul speakers")
+                .code,
+            ErrorCode::ConfigWriteFailed
+        );
+
+        let tab_speakers = Wrc4Config {
+            speakers: "Stereo\t5.1".to_string(),
+            ..base
+        };
+        assert_eq!(
+            validate_config_for_write(&tab_speakers)
+                .expect_err("tab speakers")
+                .code,
+            ErrorCode::ConfigWriteFailed
+        );
+    }
+
+    #[test]
+    fn read_and_backup_handle_missing_corrupt_and_directory_errors() {
+        let root = unique_temp_dir("neg_io");
+        let missing = root.join("Config.ini");
+
+        assert_eq!(
+            create_or_refresh_baseline_backup(&missing, false)
+                .expect_err("missing Config.ini for backup")
+                .code,
+            ErrorCode::ConfigNotFound
+        );
+        assert_eq!(
+            read_config_ini_at(&root)
+                .expect_err("directory Config.ini read")
+                .code,
+            ErrorCode::ConfigParseFailed
+        );
+
+        let (_, cfg) = parse_config_ini(VANILLA_247_BYTES).expect("parse");
+        std::fs::write(&missing, b"not valid ini").expect("write corrupt");
+        assert_eq!(
+            write_config_ini_at(&missing, &cfg, false, None)
+                .expect_err("corrupt existing Config.ini")
+                .code,
+            ErrorCode::ConfigParseFailed
+        );
+
+        assert_eq!(
+            write_config_ini_at(Path::new(""), &cfg, false, None)
+                .expect_err("empty path without parent")
+                .code,
+            ErrorCode::ConfigWriteFailed
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

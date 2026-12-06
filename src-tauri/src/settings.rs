@@ -1,8 +1,6 @@
-use std::ffi::OsStr;
-use std::fs::OpenOptions;
-use std::io::{ErrorKind, Write};
+use std::ffi::{OsStr, OsString};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,8 +8,6 @@ use crate::dto::{AffinityMode, DxvkSettings};
 use crate::error::{ErrorCode, LauncherError};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +81,50 @@ pub fn load_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
     Ok(parsed)
 }
 
+pub fn load_or_recover_corrupt_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(LauncherSettings::default()),
+        Err(err) => {
+            return Err(LauncherError::new(
+                ErrorCode::ConfigParseFailed,
+                "Failed to read settings.json",
+            )
+            .with_detail(err.to_string()));
+        }
+    };
+
+    if let Ok(parsed) = serde_json::from_str::<LauncherSettings>(&raw)
+        && parsed.schema_version == SETTINGS_SCHEMA_VERSION
+    {
+        return Ok(parsed);
+    }
+
+    let mut corrupt_os = OsString::from(path.as_os_str());
+    corrupt_os.push(".corrupt");
+    let corrupt_path = PathBuf::from(corrupt_os);
+
+    let _ = crate::win32_raii::remove_file_if_exists_clearing_readonly(
+        &corrupt_path,
+        ErrorCode::ConfigWriteFailed,
+    );
+    let mut ro_guard = crate::win32_raii::FileReadOnlyGuard::clear_if_readonly(path)
+        .ok()
+        .flatten();
+    if std::fs::rename(path, &corrupt_path).is_ok() {
+        if let Some(ref mut guard) = ro_guard {
+            guard.disarm();
+        }
+    } else if std::fs::copy(path, &corrupt_path).is_ok()
+        && std::fs::remove_file(path).is_ok()
+        && let Some(ref mut guard) = ro_guard
+    {
+        guard.disarm();
+    }
+
+    Ok(LauncherSettings::default())
+}
+
 pub fn save_to_path(path: &Path, settings: &LauncherSettings) -> Result<(), LauncherError> {
     if settings.schema_version != SETTINGS_SCHEMA_VERSION {
         return Err(LauncherError::new(
@@ -96,20 +136,6 @@ pub fn save_to_path(path: &Path, settings: &LauncherSettings) -> Result<(), Laun
         ));
     }
 
-    let parent = path.parent().ok_or_else(|| {
-        LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "Settings path has no parent directory",
-        )
-    })?;
-    std::fs::create_dir_all(parent).map_err(|err| {
-        LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "Failed to create settings directory",
-        )
-        .with_detail(err.to_string())
-    })?;
-
     let serialized = serde_json::to_string_pretty(settings).map_err(|err| {
         LauncherError::new(
             ErrorCode::ConfigWriteFailed,
@@ -118,42 +144,7 @@ pub fn save_to_path(path: &Path, settings: &LauncherSettings) -> Result<(), Laun
         .with_detail(err.to_string())
     })?;
 
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("settings.json");
-    let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
-
-    let write_result = (|| -> Result<(), std::io::Error> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(serialized.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_result {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "Failed to write temporary settings file",
-        )
-        .with_detail(err.to_string()));
-    }
-
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "Failed to replace settings.json atomically",
-        )
-        .with_detail(err.to_string()));
-    }
-
-    Ok(())
+    crate::win32_raii::write_bytes_atomic(path, serialized.as_bytes(), ErrorCode::ConfigWriteFailed)
 }
 
 #[cfg(test)]
@@ -287,6 +278,78 @@ mod tests {
 
         let err = load_from_path(&path).expect_err("unsupported schema must fail");
         assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_empty_and_directory_paths_fail_loudly() {
+        let dir = unique_temp_dir("empty_and_dir");
+        let empty = dir.join("empty.json");
+        std::fs::write(&empty, b"").expect("write empty");
+
+        let empty_err = load_from_path(&empty).expect_err("empty file must fail");
+        assert_eq!(empty_err.code, ErrorCode::ConfigParseFailed);
+
+        let dir_err = load_from_path(&dir).expect_err("directory path must fail");
+        assert_eq!(dir_err.code, ErrorCode::ConfigParseFailed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_to_path_overwrites_readonly_settings_file() {
+        use crate::win32_raii::{get_file_attributes, is_file_read_only, set_file_attributes};
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+        let dir = unique_temp_dir("save_ro");
+        let path = dir.join("settings.json");
+        let first = LauncherSettings::default();
+        save_to_path(&path, &first).expect("initial save");
+
+        let attrs = get_file_attributes(&path).expect("attrs");
+        set_file_attributes(&path, attrs | FILE_ATTRIBUTE_READONLY.0).expect("set ro");
+
+        let updated = LauncherSettings {
+            preferred_affinity_mode: AffinityMode::SoftPCores,
+            ..first
+        };
+        save_to_path(&path, &updated).expect("save overwrites readonly");
+        assert!(!is_file_read_only(&path).expect("writable after atomic save"));
+        assert_eq!(load_from_path(&path).expect("reload"), updated);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_or_recover_corrupt_from_path_recovers_corrupt_and_fails_loud_on_io_error() {
+        let dir = unique_temp_dir("recover_corrupt");
+        let missing = dir.join("missing.json");
+        assert_eq!(
+            load_or_recover_corrupt_from_path(&missing).expect("missing returns default"),
+            LauncherSettings::default()
+        );
+
+        let corrupt = dir.join("settings.json");
+        std::fs::write(&corrupt, "{not valid json").expect("write corrupt");
+        let recovered =
+            load_or_recover_corrupt_from_path(&corrupt).expect("corrupt recovers to default");
+        assert_eq!(recovered, LauncherSettings::default());
+        assert!(dir.join("settings.json.corrupt").is_file());
+
+        let bad_schema = dir.join("bad_schema.json");
+        std::fs::write(
+            &bad_schema,
+            r#"{"schemaVersion":99,"manualGameDir":null,"preferredAffinityMode":"Default","lastDxvkSettings":{"maxFrameRate":60,"presentInterval":1,"dpiAware":true,"allowFse":false,"enableGraphicsPipelineLibrary":"Auto"}}"#,
+        )
+        .expect("write bad schema");
+        let recovered_schema =
+            load_or_recover_corrupt_from_path(&bad_schema).expect("bad schema recovers");
+        assert_eq!(recovered_schema, LauncherSettings::default());
+        assert!(dir.join("bad_schema.json.corrupt").is_file());
+
+        let io_err = load_or_recover_corrupt_from_path(&dir).expect_err("directory must fail loud");
+        assert_eq!(io_err.code, ErrorCode::ConfigParseFailed);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

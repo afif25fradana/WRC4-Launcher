@@ -329,21 +329,35 @@ async fn set_manual_game_dir(
 }
 
 #[tauri::command]
-fn read_config_ini(state: tauri::State<'_, AppState>) -> Result<Wrc4Config, LauncherError> {
-    let config_path = resolve_or_pin_config_path(&state)?;
-    config_ini::read_config_ini_at(&config_path)
+async fn read_config_ini(app: tauri::AppHandle) -> Result<Wrc4Config, LauncherError> {
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        let config_path = resolve_or_pin_config_path(&state)?;
+        config_ini::read_config_ini_at(&config_path)
+    })
+    .await
 }
 
 #[tauri::command]
-fn write_config_ini(
+async fn write_config_ini(
+    app: tauri::AppHandle,
     config: Wrc4Config,
     is_read_only: bool,
-    state: tauri::State<'_, AppState>,
 ) -> Result<ConfigSaveResult, LauncherError> {
-    let config_path = resolve_or_pin_config_path(&state)?;
-    let steam_root = game_detect::read_steam_root_from_registry();
-    let cloud_warning = game_detect::steam_cloud_warning_for_root(steam_root.as_deref());
-    config_ini::write_config_ini_at(&config_path, &config, is_read_only, cloud_warning)
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        let config_path = resolve_or_pin_config_path(&state)?;
+        let steam_root = game_detect::read_steam_root_from_registry();
+        let cloud_warning = game_detect::steam_cloud_warning_for_root(steam_root.as_deref());
+        config_ini::write_config_ini_at(&config_path, &config, is_read_only, cloud_warning)
+    })
+    .await
+}
+
+pub(crate) fn format_startup_error(err: &dyn std::fmt::Display) -> String {
+    format!(
+        "WRC 4 Launcher failed to start.\n\nEnsure Microsoft Edge WebView2 Runtime is installed and up to date.\n\nDetails: {err}"
+    )
 }
 
 pub fn run() {
@@ -370,7 +384,23 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
     {
-        eprintln!("error while running WRC4-Launcher: {err}");
+        let msg = format_startup_error(&err);
+        eprintln!("{msg}");
+        #[cfg(all(windows, not(debug_assertions)))]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+            use windows::core::{PCWSTR, w};
+            let text_w: Vec<u16> = msg.encode_utf16().chain(std::iter::once(0)).collect();
+            // SAFETY: `text_w` is NUL-terminated UTF-16 and `w!(...)` is a static wide literal.
+            unsafe {
+                MessageBoxW(
+                    None,
+                    PCWSTR(text_w.as_ptr()),
+                    w!("WRC 4 Launcher — Startup Error"),
+                    MB_OK | MB_ICONERROR,
+                );
+            }
+        }
         std::process::exit(1);
     }
 }
@@ -572,5 +602,77 @@ mod tests {
             "unexpected panic detail: {:?}",
             panicked.detail
         );
+    }
+
+    #[test]
+    fn format_startup_error_mentions_webview2_and_error_details() {
+        let msg = format_startup_error(&"missing runtime");
+        assert!(msg.contains("WebView2 Runtime"));
+        assert!(msg.contains("missing runtime"));
+    }
+
+    #[test]
+    fn path_validators_and_state_guards_reject_invalid_inputs_and_poisoned_lock() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("wrc4_lib_neg_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let missing_file = temp_dir.join("missing.mix");
+
+        for bad_file in [
+            "",
+            "   ",
+            "C:\\Games\\bad\n.mix",
+            r"relative\file.mix",
+            r"\\server\share\file.mix",
+            &missing_file.to_string_lossy(),
+            &temp_dir.to_string_lossy(),
+        ] {
+            let err = validate_absolute_local_file(bad_file).expect_err(bad_file);
+            assert_eq!(err.code, ErrorCode::InvalidGameDir);
+        }
+
+        let ctrl_rel = validate_relative_path("Tracks\\Fin\nland.mix")
+            .expect_err("control chars in relative path");
+        assert_eq!(ctrl_rel.code, ErrorCode::InvalidGameDir);
+
+        let empty_state = AppState::new();
+        assert_eq!(
+            require_pinned_game_dir(&empty_state)
+                .expect_err("unpinned game dir")
+                .code,
+            ErrorCode::GameNotFound
+        );
+
+        let propagated = resolve_or_pin_config_path_with(&empty_state, || {
+            Err(LauncherError::new(
+                ErrorCode::ConfigNotFound,
+                "APPDATA missing",
+            ))
+        })
+        .expect_err("fallback error propagates");
+        assert_eq!(propagated.code, ErrorCode::ConfigNotFound);
+
+        let poisoned = AppState::new();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = poisoned.pinned.write().expect("lock");
+            panic!("poison lock");
+        }));
+        assert_eq!(
+            poisoned.snapshot().expect_err("poisoned read").code,
+            ErrorCode::Win32ApiError
+        );
+        assert_eq!(
+            poisoned
+                .set_game_dir(temp_dir.clone())
+                .expect_err("poisoned write")
+                .code,
+            ErrorCode::Win32ApiError
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

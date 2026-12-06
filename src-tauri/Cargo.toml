@@ -26,6 +26,7 @@ windows = { version = "0.101.0", features = [
     "Win32_System_Com",
     "Win32_Security",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
     "Win32_NetworkManagement_WindowsFirewall",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",

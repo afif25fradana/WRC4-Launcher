@@ -385,7 +385,8 @@ pub fn resolve_game_dir_from_steam_root(steam_root: &Path) -> Option<PathBuf> {
             && let Ok(acf_parsed) = parse_vdf(&acf_raw)
             && let Some(app_state) = find_vdf_table_ci(&acf_parsed, "AppState")
             && let Some(install_dir) = find_vdf_str_ci(app_state, "installdir")
-            && let Ok(valid) = validate_game_dir(&steamapps.join("common").join(install_dir))
+            && let Some(rel_install_dir) = crate::validate_relative_path(install_dir).ok()
+            && let Ok(valid) = validate_game_dir(&steamapps.join("common").join(rel_install_dir))
         {
             return Some(valid);
         }
@@ -539,7 +540,7 @@ pub fn set_manual_game_dir_with(
     let validated = crate::validate_absolute_local_dir(raw_path)?;
     let validated = validate_game_dir(&validated)?;
 
-    let mut settings = crate::settings::load_from_path(&probe.settings_path)?;
+    let mut settings = crate::settings::load_or_recover_corrupt_from_path(&probe.settings_path)?;
     settings.manual_game_dir = Some(validated.to_string_lossy().into_owned());
     crate::settings::save_to_path(&probe.settings_path, &settings)?;
 
@@ -1054,5 +1055,186 @@ mod tests {
         );
         validate_steam_session(Some(4242), Some(12345), |pid| pid == 4242)
             .expect("valid steam session");
+    }
+
+    #[test]
+    fn resolve_wrc4_config_path_and_normalize_steam_path_reject_invalid_inputs() {
+        assert_eq!(
+            resolve_wrc4_config_path(None)
+                .expect_err("None APPDATA")
+                .code,
+            ErrorCode::ConfigNotFound
+        );
+        assert_eq!(
+            resolve_wrc4_config_path(Some(OsStr::new("")))
+                .expect_err("empty APPDATA")
+                .code,
+            ErrorCode::ConfigNotFound
+        );
+
+        for invalid in [
+            "",
+            "   ",
+            "C:\\Ste\nam",
+            r"\\server\share",
+            "//server/share",
+        ] {
+            assert_eq!(
+                normalize_steam_path(invalid).expect_err(invalid).code,
+                ErrorCode::InvalidGameDir
+            );
+        }
+
+        assert_eq!(
+            normalize_steam_path("C:/").expect("drive root"),
+            PathBuf::from(r"C:\")
+        );
+    }
+
+    #[test]
+    fn parse_vdf_rejects_malformed_inputs() {
+        let malformed = [
+            r#""unterminated"#,
+            r#"{ "a" "b" }"#,
+            r#""Root" { "KeyOnly" }"#,
+            r#""Root" { "a" "b" } }"#,
+            r#""DanglingKey""#,
+            r#""Root" { "a" "b""#,
+        ];
+        for raw in malformed {
+            let err = parse_vdf(raw).expect_err(raw);
+            assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+        }
+    }
+
+    #[test]
+    fn detect_environment_with_handles_corrupt_settings_stale_manual_and_readonly_config() {
+        use crate::win32_raii::{get_file_attributes, set_file_attributes};
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+        let root = unique_temp_dir("detect_neg");
+        let steam_root = root.join("Steam");
+        let steam_game = steam_root.join("steamapps").join("common").join("WRC 4");
+        write_game_markers(&steam_game);
+
+        let config_path = root.join("Config.ini");
+        std::fs::write(&config_path, "[Language]\r\nLanguageID=1\r\n").expect("write config");
+        let attrs = get_file_attributes(&config_path).expect("attrs");
+        set_file_attributes(&config_path, attrs | FILE_ATTRIBUTE_READONLY.0).expect("set ro");
+
+        let settings_path = root.join("settings.json");
+        std::fs::write(&settings_path, "{bad json").expect("write corrupt settings");
+
+        let probe = EnvironmentProbe {
+            steam_root: Some(steam_root),
+            config_path: config_path.clone(),
+            settings_path: settings_path.clone(),
+            steam_running: false,
+        };
+
+        let corrupt_err = detect_environment_with(&probe).expect_err("corrupt settings fails loud");
+        assert_eq!(corrupt_err.code, ErrorCode::ConfigParseFailed);
+
+        let stale_settings = crate::settings::LauncherSettings {
+            manual_game_dir: Some(root.join("MissingDir").to_string_lossy().into_owned()),
+            ..Default::default()
+        };
+        crate::settings::save_to_path(&settings_path, &stale_settings).expect("save stale");
+
+        let status = detect_environment_with(&probe).expect("falls back to Steam root");
+        assert_eq!(status.game_dir_source, GameDirSource::RegistryVdf);
+        assert!(status.config_exists);
+        assert!(status.config_is_read_only);
+
+        let _ = set_file_attributes(&config_path, attrs);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detect_steam_cloud_handles_cloud_enabled_zero_non_numeric_and_malformed_vdf() {
+        let root = unique_temp_dir("cloud_edge");
+        let steam_root = root.join("Steam");
+
+        let non_numeric = steam_root
+            .join("userdata")
+            .join("not_a_number")
+            .join("256330");
+        std::fs::create_dir_all(&non_numeric).expect("non_numeric");
+        std::fs::write(
+            non_numeric.join("remotecache.vdf"),
+            "\"256330\"\n{\n    \"Config.ini\"\n    {\n        \"size\" \"247\"\n    }\n}\n",
+        )
+        .expect("write non_numeric remotecache");
+
+        let malformed = steam_root.join("userdata").join("333333").join("256330");
+        std::fs::create_dir_all(&malformed).expect("malformed");
+        std::fs::write(malformed.join("remotecache.vdf"), "\"256330\" { \"unclosed")
+            .expect("bad vdf");
+
+        let acc_ce = steam_root.join("userdata").join("444444").join("256330");
+        let acc_ce_cfg = steam_root.join("userdata").join("444444").join("config");
+        std::fs::create_dir_all(&acc_ce).expect("acc_ce");
+        std::fs::create_dir_all(&acc_ce_cfg).expect("acc_ce_cfg");
+        std::fs::write(
+            acc_ce.join("remotecache.vdf"),
+            "\"256330\"\n{\n    \"Config.ini\"\n    {\n        \"size\" \"247\"\n    }\n}\n",
+        )
+        .expect("write acc_ce remotecache");
+        std::fs::write(
+            acc_ce_cfg.join("localconfig.vdf"),
+            "\"UserLocalConfigStore\" { \"Software\" { \"Valve\" { \"Steam\" { \"apps\" { \"256330\" { \"CloudEnabled\" \"0\" } } } } } }",
+        )
+        .expect("write acc_ce localconfig");
+
+        assert!(!detect_steam_cloud_in_userdata(&steam_root));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_game_dir_rejects_acf_traversal_and_falls_back_to_common_wrc4() {
+        let root = unique_temp_dir("acf_traversal");
+        let steam_root = root.join("Steam");
+        let steamapps = steam_root.join("steamapps");
+        let evil_dir = steamapps.join("Evil");
+        write_game_markers(&evil_dir);
+        let fallback_dir = steamapps.join("common").join("WRC 4");
+        write_game_markers(&fallback_dir);
+
+        std::fs::write(
+            steamapps.join("appmanifest_256330.acf"),
+            "\"AppState\"\n{\n    \"installdir\" \"..\\\\Evil\"\n}\n",
+        )
+        .expect("write acf");
+
+        let resolved = resolve_game_dir_from_steam_root(&steam_root).expect("fallback to WRC 4");
+        assert_eq!(
+            resolved,
+            validate_game_dir(&fallback_dir).expect("canonical")
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn set_manual_game_dir_recovers_from_corrupt_settings_json() {
+        let root = unique_temp_dir("manual_recover");
+        let game_dir = root.join("ManualWRC4");
+        write_game_markers(&game_dir);
+        let settings_path = root.join("settings.json");
+        std::fs::write(&settings_path, "{corrupt").expect("write corrupt settings");
+
+        let probe = EnvironmentProbe {
+            steam_root: None,
+            config_path: root.join("Config.ini"),
+            settings_path: settings_path.clone(),
+            steam_running: false,
+        };
+
+        let status = set_manual_game_dir_with(&game_dir.to_string_lossy(), &probe)
+            .expect("recovers corrupt settings and sets manual dir");
+        assert_eq!(status.game_dir_source, GameDirSource::Manual);
+        assert!(root.join("settings.json.corrupt").is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

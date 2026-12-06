@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
-use std::io::Write;
+use std::fs::{File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -188,9 +188,78 @@ pub(crate) fn write_bytes_atomic(
         );
     }
 
+    let mut ro_guard = if target.exists() {
+        FileReadOnlyGuard::clear_if_readonly(target)?
+    } else {
+        None
+    };
+
     replace_file_atomic_with_code(target, &tmp_path, error_code)?;
     guard.disarm();
+    if let Some(ref mut ro) = ro_guard {
+        ro.disarm();
+    }
     Ok(())
+}
+
+pub(crate) fn remove_file_if_exists_clearing_readonly(
+    path: &Path,
+    error_code: ErrorCode,
+) -> Result<bool, LauncherError> {
+    match std::fs::metadata(path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(
+                LauncherError::new(error_code, "Failed to inspect file before removal")
+                    .with_detail(format!("{}: {err}", path.display())),
+            );
+        }
+    }
+
+    let mut ro_guard = FileReadOnlyGuard::clear_if_readonly(path)?;
+    match std::fs::remove_file(path) {
+        Ok(()) => {
+            if let Some(ref mut guard) = ro_guard {
+                guard.disarm();
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            if let Some(ref mut guard) = ro_guard {
+                guard.disarm();
+            }
+            Ok(false)
+        }
+        Err(err) => Err(LauncherError::new(error_code, "Failed to remove file")
+            .with_detail(format!("{}: {err}", path.display()))),
+    }
+}
+
+pub(crate) fn read_file_bounded(
+    path: &Path,
+    max_bytes: u64,
+    error_code: ErrorCode,
+) -> Result<Vec<u8>, LauncherError> {
+    let file = File::open(path).map_err(|err| {
+        LauncherError::new(error_code, "Failed to open file")
+            .with_detail(format!("{}: {err}", path.display()))
+    })?;
+    let mut buf = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|err| {
+            LauncherError::new(error_code, "Failed to read file")
+                .with_detail(format!("{}: {err}", path.display()))
+        })?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(LauncherError::new(
+            error_code,
+            format!("File exceeds maximum allowed size of {max_bytes} bytes"),
+        )
+        .with_detail(path.display().to_string()));
+    }
+    Ok(buf)
 }
 
 #[derive(Debug)]
@@ -563,5 +632,171 @@ mod tests {
         // SAFETY: Querying exit code on exited process handle.
         unsafe { GetExitCodeProcess(dup2.as_raw(), &mut exit_code2) }.expect("GetExitCodeProcess");
         assert_eq!(exit_code2, 0);
+    }
+
+    #[test]
+    fn to_wide_null_rejects_interior_nul() {
+        use super::to_wide_null;
+        use crate::error::ErrorCode;
+        use std::ffi::OsStr;
+
+        let err = to_wide_null(OsStr::new("foo\0bar")).expect_err("interior NUL must fail");
+        assert_eq!(err.code, ErrorCode::Win32ApiError);
+    }
+
+    #[test]
+    fn file_attribute_helpers_handle_missing_writable_and_zero_attrs() {
+        use super::{
+            FileReadOnlyGuard, get_file_attributes, is_file_read_only, set_file_attributes,
+        };
+        use crate::error::ErrorCode;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wrc4_win32_attrs_neg_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let missing = dir.join("missing.txt");
+
+        assert_eq!(
+            get_file_attributes(&missing)
+                .expect_err("missing attrs")
+                .code,
+            ErrorCode::Win32ApiError
+        );
+        assert_eq!(
+            is_file_read_only(&missing)
+                .expect_err("missing ro check")
+                .code,
+            ErrorCode::Win32ApiError
+        );
+        assert_eq!(
+            FileReadOnlyGuard::clear_if_readonly(&missing)
+                .expect_err("missing clear_if_readonly")
+                .code,
+            ErrorCode::Win32ApiError
+        );
+
+        let writable = dir.join("writable.txt");
+        std::fs::write(&writable, b"ok").expect("write writable");
+        assert!(
+            FileReadOnlyGuard::clear_if_readonly(&writable)
+                .expect("writable clear_if_readonly")
+                .is_none()
+        );
+
+        let attrs = get_file_attributes(&writable).expect("attrs");
+        set_file_attributes(&writable, attrs | FILE_ATTRIBUTE_READONLY.0).expect("set ro");
+        assert!(is_file_read_only(&writable).expect("is ro"));
+        set_file_attributes(&writable, 0).expect("set 0 maps to normal");
+        assert!(!is_file_read_only(&writable).expect("ro cleared"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_bytes_atomic_handles_missing_parent_readonly_target_and_directory_error() {
+        use super::{
+            get_file_attributes, is_file_read_only, set_file_attributes, write_bytes_atomic,
+        };
+        use crate::error::ErrorCode;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wrc4_win32_write_atomic_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let nested = dir.join("a").join("b").join("out.bin");
+        write_bytes_atomic(&nested, b"v1", ErrorCode::ConfigWriteFailed)
+            .expect("creates missing parent and writes");
+        assert_eq!(std::fs::read(&nested).expect("read v1"), b"v1");
+
+        let attrs = get_file_attributes(&nested).expect("attrs");
+        set_file_attributes(&nested, attrs | FILE_ATTRIBUTE_READONLY.0).expect("set ro");
+        write_bytes_atomic(&nested, b"v2", ErrorCode::ConfigWriteFailed)
+            .expect("overwrites readonly target");
+        assert_eq!(std::fs::read(&nested).expect("read v2"), b"v2");
+        assert!(!is_file_read_only(&nested).expect("target writable after replace"));
+
+        let as_dir = dir.join("subdir");
+        std::fs::create_dir_all(&as_dir).expect("create subdir");
+        let err = write_bytes_atomic(&as_dir, b"fail", ErrorCode::StagingIoFailed)
+            .expect_err("directory target must fail");
+        assert_eq!(err.code, ErrorCode::StagingIoFailed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_file_if_exists_clearing_readonly_and_read_file_bounded_handle_boundaries() {
+        use super::{
+            get_file_attributes, read_file_bounded, remove_file_if_exists_clearing_readonly,
+            set_file_attributes,
+        };
+        use crate::error::ErrorCode;
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wrc4_win32_rem_read_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let missing = dir.join("nope.bin");
+        assert!(
+            !remove_file_if_exists_clearing_readonly(&missing, ErrorCode::StagingIoFailed)
+                .expect("missing returns Ok(false)")
+        );
+
+        let ro_file = dir.join("ro.bin");
+        std::fs::write(&ro_file, b"12345").expect("write ro_file");
+        let attrs = get_file_attributes(&ro_file).expect("attrs");
+        set_file_attributes(&ro_file, attrs | FILE_ATTRIBUTE_READONLY.0).expect("set ro");
+        assert!(
+            remove_file_if_exists_clearing_readonly(&ro_file, ErrorCode::StagingIoFailed)
+                .expect("removes readonly file")
+        );
+        assert!(!ro_file.exists());
+
+        let subdir = dir.join("subdir");
+        std::fs::create_dir_all(&subdir).expect("create subdir");
+        let rem_dir_err =
+            remove_file_if_exists_clearing_readonly(&subdir, ErrorCode::StagingIoFailed)
+                .expect_err("removing directory must fail");
+        assert_eq!(rem_dir_err.code, ErrorCode::StagingIoFailed);
+
+        let bounded = dir.join("bounded.bin");
+        std::fs::write(&bounded, b"12345").expect("write bounded");
+        assert_eq!(
+            read_file_bounded(&bounded, 5, ErrorCode::ConfigParseFailed)
+                .expect("exact limit succeeds"),
+            b"12345"
+        );
+        let over_err = read_file_bounded(&bounded, 4, ErrorCode::ConfigParseFailed)
+            .expect_err("limit + 1 must fail");
+        assert_eq!(over_err.code, ErrorCode::ConfigParseFailed);
+        let missing_err = read_file_bounded(&missing, 5, ErrorCode::ConfigParseFailed)
+            .expect_err("missing file must fail");
+        assert_eq!(missing_err.code, ErrorCode::ConfigParseFailed);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

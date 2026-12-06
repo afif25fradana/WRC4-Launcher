@@ -297,53 +297,70 @@ fn query_p_core_cpu_set_ids() -> Result<Vec<u32>, LauncherError> {
     Ok(parse_p_core_cpu_set_bytes(raw_bytes))
 }
 
-#[tauri::command]
-pub fn probe_cpu_topology() -> Result<CpuTopology, LauncherError> {
+pub(crate) fn probe_cpu_topology_sync() -> Result<CpuTopology, LauncherError> {
     let (topology, _, _) = query_cpu_topology_details()?;
     Ok(topology)
+}
+
+#[tauri::command]
+pub async fn probe_cpu_topology() -> Result<CpuTopology, LauncherError> {
+    crate::run_blocking(probe_cpu_topology_sync).await
 }
 
 fn contains_interior_nul(os: &OsStr) -> bool {
     os.encode_wide().any(|u| u == 0)
 }
 
+fn encode_wide_ascii_upper(os: &OsStr) -> Vec<u16> {
+    os.encode_wide()
+        .map(|u| {
+            if (b'a' as u16..=b'z' as u16).contains(&u) {
+                u - 32
+            } else {
+                u
+            }
+        })
+        .collect()
+}
+
 pub(crate) fn build_steam_env_block<I>(parent_env: I) -> Vec<u16>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
-    let mut entries: Vec<(OsString, OsString)> = Vec::new();
+    let steam_app_upper: Vec<u16> = "STEAMAPPID".encode_utf16().collect();
+    let steam_game_upper: Vec<u16> = "STEAMGAMEID".encode_utf16().collect();
+    let mut entries: Vec<(Vec<u16>, OsString, OsString)> = Vec::new();
 
     for (key, val) in parent_env {
         if contains_interior_nul(&key) || contains_interior_nul(&val) {
             continue;
         }
-        let key_lossy = key.to_string_lossy();
-        if key_lossy.eq_ignore_ascii_case("SteamAppId")
-            || key_lossy.eq_ignore_ascii_case("SteamGameId")
-        {
+        let key_upper = encode_wide_ascii_upper(&key);
+        if key_upper == steam_app_upper || key_upper == steam_game_upper {
             continue;
         }
-        if let Some(existing) = entries
-            .iter_mut()
-            .find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(&key_lossy))
-        {
-            existing.1 = val;
+        if let Some(existing) = entries.iter_mut().find(|(u, _, _)| *u == key_upper) {
+            existing.2 = val;
         } else {
-            entries.push((key, val));
+            entries.push((key_upper, key, val));
         }
     }
 
-    entries.push((OsString::from("SteamAppId"), OsString::from(WRC4_APP_ID)));
-    entries.push((OsString::from("SteamGameId"), OsString::from(WRC4_APP_ID)));
+    entries.push((
+        steam_app_upper,
+        OsString::from("SteamAppId"),
+        OsString::from(WRC4_APP_ID),
+    ));
+    entries.push((
+        steam_game_upper,
+        OsString::from("SteamGameId"),
+        OsString::from(WRC4_APP_ID),
+    ));
 
-    entries.sort_by(|(a, _), (b, _)| {
-        a.to_string_lossy()
-            .to_ascii_lowercase()
-            .cmp(&b.to_string_lossy().to_ascii_lowercase())
-    });
+    entries.sort_by(|(a, _, _), (b, _, _)| a.cmp(b));
 
     let mut block = Vec::new();
-    for (key, val) in entries {
+    for (_, key, val) in entries {
         block.extend(key.encode_wide());
         block.push(b'=' as u16);
         block.extend(val.encode_wide());
@@ -619,7 +636,7 @@ mod tests {
 
     #[test]
     fn probe_cpu_topology_returns_consistent_host_topology() {
-        let topo = probe_cpu_topology().expect("probe_cpu_topology");
+        let topo = probe_cpu_topology_sync().expect("probe_cpu_topology_sync");
         assert!(topo.logical_count >= 1);
         assert!(topo.p_core_count >= 1);
         if topo.is_hybrid {
@@ -803,6 +820,146 @@ mod tests {
 
         let invalid_path = temp_dir.clone();
         persist_preferred_affinity_mode_non_fatal(&invalid_path, AffinityMode::HardPCoresCap);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn summarize_cpu_topology_handles_empty_over64_and_zero_mask() {
+        let (empty_topo, empty_mask) = summarize_cpu_topology(&[], 1);
+        assert!(!empty_topo.is_hybrid);
+        assert_eq!(empty_topo.logical_count, 0);
+        assert!(!empty_topo.hard_cap_supported);
+        assert_eq!(empty_mask, 0);
+
+        let over64 = vec![
+            CoreTopologyInput {
+                efficiency_class: 1,
+                group_mask: 0xFFFF,
+                logical_count: 64,
+            },
+            CoreTopologyInput {
+                efficiency_class: 0,
+                group_mask: 0x0001,
+                logical_count: 1,
+            },
+        ];
+        let (over64_topo, _) = summarize_cpu_topology(&over64, 1);
+        assert!(!over64_topo.hard_cap_supported);
+
+        let zero_mask = vec![
+            CoreTopologyInput {
+                efficiency_class: 1,
+                group_mask: 0,
+                logical_count: 1,
+            },
+            CoreTopologyInput {
+                efficiency_class: 0,
+                group_mask: 1,
+                logical_count: 1,
+            },
+        ];
+        let (zero_topo, zero_m) = summarize_cpu_topology(&zero_mask, 1);
+        assert_eq!(zero_m, 0);
+        assert!(!zero_topo.hard_cap_supported);
+    }
+
+    #[test]
+    fn parse_topology_and_cpu_set_bytes_reject_invalid_entry_sizes() {
+        let mut bad_size = vec![0u8; 16];
+        bad_size[4..8].copy_from_slice(&4u32.to_le_bytes()); // entry_size < 8
+        assert!(parse_processor_topology_bytes(&bad_size).is_empty());
+
+        let mut overflow = vec![0u8; 16];
+        overflow[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(parse_processor_topology_bytes(&overflow).is_empty());
+
+        let mut cpu_bad = vec![0u8; 16];
+        cpu_bad[0..4].copy_from_slice(&4u32.to_le_bytes()); // Size < 8
+        assert!(parse_p_core_cpu_set_bytes(&cpu_bad).is_empty());
+    }
+
+    #[test]
+    fn build_steam_env_block_handles_empty_underscore_surrogates_and_steamgameid() {
+        use std::os::windows::ffi::OsStringExt;
+
+        let empty = build_steam_env_block(Vec::<(OsString, OsString)>::new());
+        assert!(empty.ends_with(&[0, 0]));
+        let empty_text = String::from_utf16_lossy(&empty[..empty.len() - 2]);
+        assert_eq!(
+            empty_text.split('\0').collect::<Vec<_>>(),
+            vec!["SteamAppId=256330", "SteamGameId=256330"]
+        );
+
+        let surrogate_key = OsString::from_wide(&[b'k' as u16, 0xD800]);
+        let surrogate_val = OsString::from_wide(&[0xDC00, b'v' as u16]);
+        let block = build_steam_env_block(vec![
+            (OsString::from("_Z"), OsString::from("under")),
+            (OsString::from("a"), OsString::from("alpha")),
+            (OsString::from("STEAMGAMEID"), OsString::from("123")),
+            (surrogate_key, surrogate_val),
+        ]);
+
+        // Unpaired surrogates 0xD800 and 0xDC00 must be preserved verbatim (not U+FFFD).
+        assert!(block.contains(&0xD800));
+        assert!(block.contains(&0xDC00));
+        assert!(!block.contains(&0xFFFD));
+
+        // ASCII uppercase sorting puts 'A' (65) before '_' (95), unlike lowercase 'a' (97) > '_'.
+        let entries: Vec<Vec<u16>> = block[..block.len() - 2]
+            .split(|&u| u == 0)
+            .map(|s| s.to_vec())
+            .collect();
+        assert!(entries[0].starts_with(&[b'a' as u16, b'=' as u16]));
+        assert!(
+            entries
+                .last()
+                .expect("last")
+                .starts_with(&[b'_' as u16, b'Z' as u16])
+        );
+    }
+
+    #[test]
+    fn build_quoted_command_line_rejects_interior_nul_and_launch_rejects_dir_exe() {
+        let nul_err = build_quoted_command_line(Path::new("C:\\Games\\WRC4\0.exe"))
+            .expect_err("interior NUL must fail");
+        assert_eq!(nul_err.code, ErrorCode::Win32ApiError);
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("wrc4_dir_exe_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(temp_dir.join("WRC4.exe")).expect("create dir named WRC4.exe");
+        let state = AppState::new();
+        state.set_game_dir(temp_dir.clone()).expect("pin");
+        let err = launch_wrc4_with(
+            &state,
+            AffinityMode::Default,
+            &temp_dir.join("settings.json"),
+        )
+        .expect_err("directory named WRC4.exe must fail");
+        assert_eq!(err.code, ErrorCode::GameNotFound);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn sync_preferred_affinity_mode_fails_loud_on_corrupt_settings() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("wrc4_sync_corrupt_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let settings_path = temp_dir.join("settings.json");
+        std::fs::write(&settings_path, "{corrupt").expect("write corrupt");
+
+        let err = sync_preferred_affinity_mode(&settings_path, AffinityMode::SoftPCores)
+            .expect_err("corrupt settings must fail");
+        assert_eq!(err.code, ErrorCode::ConfigParseFailed);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

@@ -100,5 +100,25 @@ mod tests {
             recommend_dxvk_for_vulkan_api(vk_make_api_version(0, 1, 0, 0)),
             None
         );
+        assert_eq!(
+            recommend_dxvk_for_vulkan_api(vk_make_api_version(0, 1, 4, 0)),
+            Some(DxvkVersionId::V3_2)
+        );
+        assert_eq!(
+            recommend_dxvk_for_vulkan_api(vk_make_api_version(0, 1, 3, 0)),
+            Some(DxvkVersionId::V2_7_1)
+        );
+        assert_eq!(
+            recommend_dxvk_for_vulkan_api(vk_make_api_version(0, 1, 2, 4095)),
+            None
+        );
+        assert_eq!(
+            recommend_dxvk_for_vulkan_api(vk_make_api_version(0, 0, 0, 0)),
+            None
+        );
+        assert_eq!(
+            recommend_dxvk_for_vulkan_api(vk_make_api_version(0, 2, 0, 0)),
+            Some(DxvkVersionId::V3_2)
+        );
     }
 }
