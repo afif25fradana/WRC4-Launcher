@@ -1,6 +1,9 @@
 use std::ffi::OsStr;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW,
@@ -143,6 +146,51 @@ pub fn replace_file_atomic_with_code(
 
 pub fn replace_file_atomic(target: &Path, replacement: &Path) -> Result<(), LauncherError> {
     replace_file_atomic_with_code(target, replacement, ErrorCode::ConfigWriteFailed)
+}
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn write_bytes_atomic(
+    target: &Path,
+    bytes: &[u8],
+    error_code: ErrorCode,
+) -> Result<(), LauncherError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| LauncherError::new(error_code, "Target path has no parent directory"))?;
+    std::fs::create_dir_all(parent).map_err(|err| {
+        LauncherError::new(error_code, "Failed to create target directory")
+            .with_detail(err.to_string())
+    })?;
+
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("file.tmp");
+    let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        return Err(
+            LauncherError::new(error_code, "Failed to write temporary file")
+                .with_detail(format!("{}: {err}", tmp_path.display())),
+        );
+    }
+
+    replace_file_atomic_with_code(target, &tmp_path, error_code)?;
+    guard.disarm();
+    Ok(())
 }
 
 #[derive(Debug)]

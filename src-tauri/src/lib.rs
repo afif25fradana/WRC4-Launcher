@@ -6,6 +6,7 @@ pub mod game_detect;
 pub mod graphics;
 pub mod launch;
 pub mod settings;
+pub mod staging;
 pub mod win32_raii;
 
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -214,6 +215,34 @@ pub(crate) fn validate_absolute_local_dir(raw: &str) -> Result<PathBuf, Launcher
     Ok(strip_verbatim_drive_prefix(&canonical))
 }
 
+pub(crate) fn validate_absolute_local_file(raw: &str) -> Result<PathBuf, LauncherError> {
+    if raw.trim().is_empty() || raw.chars().any(char::is_control) {
+        return Err(LauncherError::new(
+            ErrorCode::InvalidGameDir,
+            "File path must not be empty or contain control characters",
+        ));
+    }
+    let candidate = Path::new(raw);
+    reject_unc_path(candidate)?;
+    if !candidate.is_absolute() {
+        return Err(LauncherError::new(
+            ErrorCode::InvalidGameDir,
+            "File path must be an absolute local path",
+        )
+        .with_detail(raw.to_string()));
+    }
+    let canonical = canonicalize_local_path(raw)?;
+    let normalized = strip_verbatim_drive_prefix(&canonical);
+    if !normalized.is_file() {
+        return Err(LauncherError::new(
+            ErrorCode::InvalidGameDir,
+            "Path does not point to an existing file",
+        )
+        .with_detail(normalized.display().to_string()));
+    }
+    Ok(normalized)
+}
+
 pub(crate) fn require_pinned_game_dir(state: &AppState) -> Result<PathBuf, LauncherError> {
     state.snapshot()?.game_dir.ok_or_else(|| {
         LauncherError::new(
@@ -314,6 +343,9 @@ pub fn run() {
             firewall::apply_firewall_rules,
             launch::probe_cpu_topology,
             launch::launch_wrc4,
+            staging::get_staging_status,
+            staging::stage_mod_file,
+            staging::restore_vanilla_file,
         ])
         .run(tauri::generate_context!())
     {

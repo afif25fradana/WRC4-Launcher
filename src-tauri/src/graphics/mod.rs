@@ -3,10 +3,7 @@ pub mod download;
 pub mod vulkan;
 
 use std::ffi::OsStr;
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -14,17 +11,13 @@ use crate::dto::{
     ActiveWrapper, DxvkSettings, DxvkVersionId, GraphicsPipelineLibraryMode, GraphicsStatus,
 };
 use crate::error::{ErrorCode, LauncherError};
-use crate::win32_raii::{TempFileGuard, replace_file_atomic_with_code};
-use crate::{
-    AppState, canonicalize_local_path, reject_unc_path, settings, strip_verbatim_drive_prefix,
-};
+use crate::win32_raii::write_bytes_atomic;
+use crate::{AppState, settings, validate_absolute_local_file};
 
 pub const WRAPPER_MANIFEST_SCHEMA_VERSION: u32 = 1;
 const LAUNCHER_META_DIR: &str = "_wrc4_launcher";
 const WRAPPER_MANIFEST_FILE: &str = "wrapper_manifest.json";
 const UNKNOWN_D3D9_BACKUP_FILE: &str = "unknown_d3d9.dll.bak";
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WrapperKind {
@@ -41,77 +34,6 @@ pub struct WrapperManifest {
     pub d3d9_sha256: String,
     pub has_dxvk_conf: bool,
     pub has_dgvoodoo_conf: bool,
-}
-
-fn validate_absolute_local_file(raw: &str) -> Result<PathBuf, LauncherError> {
-    if raw.trim().is_empty() || raw.chars().any(char::is_control) {
-        return Err(LauncherError::new(
-            ErrorCode::InvalidGameDir,
-            "File path must not be empty or contain control characters",
-        ));
-    }
-    let candidate = Path::new(raw);
-    reject_unc_path(candidate)?;
-    if !candidate.is_absolute() {
-        return Err(LauncherError::new(
-            ErrorCode::InvalidGameDir,
-            "File path must be an absolute local path",
-        )
-        .with_detail(raw.to_string()));
-    }
-    let canonical = canonicalize_local_path(raw)?;
-    let normalized = strip_verbatim_drive_prefix(&canonical);
-    if !normalized.is_file() {
-        return Err(LauncherError::new(
-            ErrorCode::InvalidGameDir,
-            "Path does not point to an existing file",
-        )
-        .with_detail(normalized.display().to_string()));
-    }
-    Ok(normalized)
-}
-
-fn write_bytes_atomic(
-    target: &Path,
-    bytes: &[u8],
-    error_code: ErrorCode,
-) -> Result<(), LauncherError> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| LauncherError::new(error_code, "Target path has no parent directory"))?;
-    std::fs::create_dir_all(parent).map_err(|err| {
-        LauncherError::new(error_code, "Failed to create target directory")
-            .with_detail(err.to_string())
-    })?;
-
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = target
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("file.tmp");
-    let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
-    let mut guard = TempFileGuard::new(tmp_path.clone());
-
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        return Err(
-            LauncherError::new(error_code, "Failed to write temporary file")
-                .with_detail(format!("{}: {err}", tmp_path.display())),
-        );
-    }
-
-    replace_file_atomic_with_code(target, &tmp_path, error_code)?;
-    guard.disarm();
-    Ok(())
 }
 
 pub fn validate_dxvk_settings(settings: &DxvkSettings) -> Result<(), LauncherError> {
