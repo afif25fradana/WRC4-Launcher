@@ -165,6 +165,13 @@ const state = {
   firewall: null,
   cpu: null,
   cpuError: null,
+  errors: {
+    env: null,
+    config: null,
+    firewall: null,
+    graphics: null,
+    staging: null,
+  },
   affinityMode: "Default",
   affinityUserSelected: false,
   launchResult: null,
@@ -350,9 +357,25 @@ function renderNoticeSlot(slotEl, notice) {
   slotEl.replaceChildren(buildBannerElement(notice));
 }
 
+function isEnvFailed() {
+  return Boolean(state.errors.env) || (!state.busy.init && Boolean(state.notices.global) && !state.env);
+}
+
 function setBadge(badgeEl, text, tone) {
   badgeEl.className = "badge badge-" + (tone || "muted");
   badgeEl.textContent = text;
+}
+
+function setButtonText(buttonEl, text) {
+  if (!buttonEl) {
+    return;
+  }
+  const labelEl = buttonEl.querySelector(".btn-label, span");
+  if (labelEl) {
+    labelEl.textContent = text;
+  } else {
+    buttonEl.textContent = text;
+  }
 }
 
 function formatActiveWrapper(activeWrapper) {
@@ -388,8 +411,8 @@ function openConfirmDialog(options) {
 
     dom.dialogTitle.textContent = options.title || "Confirm action";
     dom.dialogDesc.textContent = options.description || "";
-    dom.dialogCancelBtn.textContent = options.cancelLabel || "Cancel";
-    dom.dialogConfirmBtn.textContent = options.confirmLabel || "Confirm";
+    setButtonText(dom.dialogCancelBtn, options.cancelLabel || "Cancel");
+    setButtonText(dom.dialogConfirmBtn, options.confirmLabel || "Confirm");
     dom.dialogConfirmBtn.className = options.danger ? "btn btn-danger" : "btn btn-primary";
 
     function finish(result) {
@@ -509,10 +532,11 @@ function renderGlobalBanner() {
 function renderRailFooter() {
   const env = state.env;
   const hasGameDir = Boolean(env && env.gameDir);
+  const envFailed = isEnvFailed();
 
   if (!env) {
-    dom.railSteamStatus.textContent = "Checking...";
-    dom.railSteamStatus.className = "rail-meta-value";
+    dom.railSteamStatus.textContent = envFailed ? "Unavailable" : "Checking...";
+    dom.railSteamStatus.className = envFailed ? "rail-meta-value tone-err" : "rail-meta-value";
   } else if (env.steamRunning) {
     dom.railSteamStatus.textContent = env.steamCloudActive ? "Running (Cloud on)" : "Running";
     dom.railSteamStatus.className = "rail-meta-value tone-ok";
@@ -521,12 +545,20 @@ function renderRailFooter() {
     dom.railSteamStatus.className = "rail-meta-value tone-warn";
   }
 
-  if (!hasGameDir) {
+  if (envFailed) {
+    dom.railWrapperStatus.textContent = "Unavailable";
+    dom.railWrapperStatus.className = "rail-meta-value tone-err";
+  } else if (!hasGameDir) {
     dom.railWrapperStatus.textContent = "No game folder";
     dom.railWrapperStatus.className = "rail-meta-value tone-warn";
   } else if (!state.graphics) {
-    dom.railWrapperStatus.textContent = "Pending";
-    dom.railWrapperStatus.className = "rail-meta-value";
+    if (state.errors.graphics) {
+      dom.railWrapperStatus.textContent = "Unavailable (probe failed)";
+      dom.railWrapperStatus.className = "rail-meta-value tone-err";
+    } else {
+      dom.railWrapperStatus.textContent = "Pending";
+      dom.railWrapperStatus.className = "rail-meta-value";
+    }
   } else {
     const label = formatActiveWrapper(state.graphics.activeWrapper);
     dom.railWrapperStatus.textContent = label;
@@ -537,10 +569,7 @@ function renderRailFooter() {
   }
 
   dom.btnLaunchWrc4.disabled = !hasGameDir || state.busy.launch || state.busy.init;
-  const launchSpan = dom.btnLaunchWrc4.querySelector("span");
-  if (launchSpan) {
-    launchSpan.textContent = state.busy.launch ? "Launching..." : "Launch WRC 4";
-  }
+  setButtonText(dom.btnLaunchWrc4, state.busy.launch ? "Launching..." : "Launch WRC 4");
 
   const slot = dom.launchFeedbackSlot;
   if (state.notices.launch) {
@@ -598,13 +627,20 @@ function formatGameDirSource(source) {
 function renderPreflight() {
   const env = state.env;
   const hasGameDir = Boolean(env && env.gameDir);
+  const envFailed = isEnvFailed();
 
   dom.btnBrowseGameDir.disabled = state.busy.dirPick || state.busy.init;
 
   if (!env) {
-    dom.envGameDir.textContent = "Detecting...";
-    setBadge(dom.envGameDirSource, "Pending", "info");
-    setBadge(dom.envSteamStatus, "Checking...", "info");
+    if (envFailed) {
+      dom.envGameDir.textContent = "Unavailable (environment detection failed)";
+      setBadge(dom.envGameDirSource, "Unavailable", "err");
+      setBadge(dom.envSteamStatus, "Unavailable", "err");
+    } else {
+      dom.envGameDir.textContent = "Detecting...";
+      setBadge(dom.envGameDirSource, "Pending", "info");
+      setBadge(dom.envSteamStatus, "Checking...", "info");
+    }
     dom.envSteamCloudBadge.hidden = true;
   } else {
     dom.envGameDir.textContent = env.gameDir || "Not detected (select WRC 4 folder)";
@@ -627,11 +663,15 @@ function renderPreflight() {
 
 function renderReadinessTable(hasGameDir) {
   const rows = [];
+  const envFailed = isEnvFailed();
 
   // Row 1: Config.ini
   let cfgText = "Checking...";
   let cfgTone = "info";
-  if (state.env && !state.env.configExists && !state.config) {
+  if (envFailed) {
+    cfgText = "Unavailable";
+    cfgTone = "err";
+  } else if (state.env && !state.env.configExists && !state.config) {
     cfgText = "Not created yet (defaults ready)";
     cfgTone = "warn";
   } else if (state.config) {
@@ -644,9 +684,12 @@ function renderReadinessTable(hasGameDir) {
       " Hz" +
       (state.env && state.env.configIsReadOnly ? " (Read-Only)" : " (Writable)");
     cfgTone = state.env && state.env.configIsReadOnly ? "warn" : "ok";
-  } else if (state.notices.config && state.notices.config.tone === "err") {
+  } else if (state.errors.config || (state.notices.config && state.notices.config.tone === "err")) {
     cfgText = "Parse error";
     cfgTone = "err";
+  } else if (!state.busy.init) {
+    cfgText = "Unavailable";
+    cfgTone = "warn";
   }
   rows.push({
     label: "Config.ini",
@@ -659,10 +702,21 @@ function renderReadinessTable(hasGameDir) {
   // Row 2: Graphics Wrapper
   let gfxText = "Requires game folder";
   let gfxTone = "muted";
-  if (hasGameDir) {
+  if (envFailed) {
+    gfxText = "Unavailable";
+    gfxTone = "err";
+  } else if (hasGameDir) {
     if (!state.graphics) {
-      gfxText = "Checking...";
-      gfxTone = "info";
+      if (state.errors.graphics) {
+        gfxText = "Unavailable (probe failed)";
+        gfxTone = "err";
+      } else if (!state.busy.init && !state.busy.dirPick) {
+        gfxText = "Unavailable";
+        gfxTone = "warn";
+      } else {
+        gfxText = "Checking...";
+        gfxTone = "info";
+      }
     } else {
       const wrapperLabel = formatActiveWrapper(state.graphics.activeWrapper);
       const vk = state.graphics.vulkanApiVersion
@@ -702,6 +756,12 @@ function renderReadinessTable(hasGameDir) {
       fwText = "Unknown (Elevation Required)";
       fwTone = "info";
     }
+  } else if (state.errors.firewall) {
+    fwText = "Unavailable (probe failed)";
+    fwTone = "err";
+  } else if (envFailed || (!state.busy.init && !state.busy.dirPick)) {
+    fwText = "Unavailable";
+    fwTone = envFailed ? "err" : "warn";
   }
   rows.push({
     label: "Firewall",
@@ -721,10 +781,21 @@ function renderReadinessTable(hasGameDir) {
   // Row 4: Mod Staging
   let stgText = "Requires game folder";
   let stgTone = "muted";
-  if (hasGameDir) {
+  if (envFailed) {
+    stgText = "Unavailable";
+    stgTone = "err";
+  } else if (hasGameDir) {
     if (!state.staging) {
-      stgText = "Checking...";
-      stgTone = "info";
+      if (state.errors.staging) {
+        stgText = "Unavailable (probe failed)";
+        stgTone = "err";
+      } else if (!state.busy.init && !state.busy.dirPick) {
+        stgText = "Unavailable";
+        stgTone = "warn";
+      } else {
+        stgText = "Checking...";
+        stgTone = "info";
+      }
     } else {
       const total = state.staging.allowlistedTargets.length;
       const staged = state.staging.entries.length;
@@ -769,8 +840,15 @@ function renderReadinessTable(hasGameDir) {
 
 function renderFirewallSection(hasGameDir) {
   const fw = state.firewall;
+  const envFailed = isEnvFailed();
   if (!fw) {
-    setBadge(dom.firewallStateBadge, "Checking...", "info");
+    if (state.errors.firewall) {
+      setBadge(dom.firewallStateBadge, "Unavailable (probe failed)", "err");
+    } else if (envFailed || (!state.busy.init && !state.busy.dirPick)) {
+      setBadge(dom.firewallStateBadge, "Unavailable", envFailed ? "err" : "warn");
+    } else {
+      setBadge(dom.firewallStateBadge, "Checking...", "info");
+    }
     dom.firewallRulesDetail.hidden = true;
   } else if (fw.state === "Enabled") {
     setBadge(dom.firewallStateBadge, "Enabled", "ok");
@@ -793,19 +871,20 @@ function renderFirewallSection(hasGameDir) {
 
   const busy = state.busy.firewall || state.busy.init;
   dom.btnFirewallEnable.disabled = !hasGameDir || busy;
-  dom.btnFirewallDisable.disabled = !hasGameDir || busy;
+  dom.btnFirewallDisable.disabled = busy;
 
-  const enableSpan = dom.btnFirewallEnable.querySelector("span");
-  if (enableSpan) {
-    enableSpan.textContent =
-      state.busy.firewall && state.busy.firewallAction === "enable"
-        ? "Waiting for UAC..."
-        : "Block WRC4.exe outbound (UAC)";
-  }
-  dom.btnFirewallDisable.textContent =
+  setButtonText(
+    dom.btnFirewallEnable,
+    state.busy.firewall && state.busy.firewallAction === "enable"
+      ? "Waiting for UAC..."
+      : "Block WRC4.exe outbound (UAC)"
+  );
+  setButtonText(
+    dom.btnFirewallDisable,
     state.busy.firewall && state.busy.firewallAction === "disable"
       ? "Waiting for UAC..."
-      : "Remove outbound block (UAC)";
+      : "Remove outbound block (UAC)"
+  );
 
   renderNoticeSlot(dom.firewallNotice, state.notices.firewall);
 }
@@ -821,7 +900,7 @@ function renderCpuSection() {
         "): " +
         state.cpuError.message +
         " Using Windows default scheduling.";
-    } else if (!state.busy.init && state.notices.global) {
+    } else if (isEnvFailed()) {
       setBadge(dom.cpuTopologySummary, "Unavailable", "warn");
       dom.cpuTopologyDetail.textContent = "Environment detection failed; processor topology unavailable.";
     } else {
@@ -898,10 +977,11 @@ function syncConfigFormFromDraft() {
 
 function renderConfigView() {
   const env = state.env;
-  dom.configPathText.textContent = env ? env.configPath : "Detecting...";
+  const envFailed = isEnvFailed();
+  dom.configPathText.textContent = env ? env.configPath : envFailed ? "Unavailable" : "Detecting...";
 
   if (!env) {
-    setBadge(dom.configFileBadge, "Pending", "info");
+    setBadge(dom.configFileBadge, envFailed ? "Unavailable" : "Pending", envFailed ? "err" : "info");
   } else if (!env.configExists) {
     setBadge(dom.configFileBadge, "Will create on save", "warn");
   } else if (env.configIsReadOnly) {
@@ -957,7 +1037,7 @@ function renderConfigView() {
   }
 
   dom.btnSaveConfig.disabled = state.busy.configSave || state.busy.init;
-  dom.btnSaveConfig.textContent = state.busy.configSave ? "Saving Config.ini..." : "Save Config.ini";
+  setButtonText(dom.btnSaveConfig, state.busy.configSave ? "Saving Config.ini..." : "Save Config.ini");
   dom.btnResetConfig.disabled = state.busy.configSave || state.busy.init;
 }
 
@@ -976,6 +1056,7 @@ function syncDxvkFormFromDraft() {
 
 function renderGraphicsView() {
   const hasGameDir = Boolean(state.env && state.env.gameDir);
+  const envFailed = isEnvFailed();
   const gfx = state.graphics;
 
   renderNoticeSlot(dom.graphicsNoticeSlot, state.notices.graphics);
@@ -994,7 +1075,15 @@ function renderGraphicsView() {
     dom.graphicsOverlayWarning.replaceChildren();
   }
 
-  if (!hasGameDir) {
+  if (envFailed) {
+    setBadge(dom.gfxVulkanBadge, "Unavailable", "err");
+    dom.gfxGpuName.textContent = "Unavailable (environment detection failed)";
+    dom.gfxVulkanVersion.textContent = "Unavailable";
+    dom.gfxRecommendedDxvk.textContent = "Unavailable";
+    setBadge(dom.gfxActiveWrapper, "Unavailable", "err");
+    dom.btnRemoveWrapper.hidden = true;
+    dom.gfxVulkanAdvisory.hidden = true;
+  } else if (!hasGameDir) {
     setBadge(dom.gfxVulkanBadge, "Needs game folder", "muted");
     dom.gfxGpuName.textContent = "Select the WRC 4 folder first";
     dom.gfxVulkanVersion.textContent = "Not probed";
@@ -1003,11 +1092,19 @@ function renderGraphicsView() {
     dom.btnRemoveWrapper.hidden = true;
     dom.gfxVulkanAdvisory.hidden = true;
   } else if (!gfx) {
-    setBadge(dom.gfxVulkanBadge, "Probing...", "info");
-    dom.gfxGpuName.textContent = "Probing...";
-    dom.gfxVulkanVersion.textContent = "Probing...";
-    dom.gfxRecommendedDxvk.textContent = "Pending";
-    setBadge(dom.gfxActiveWrapper, "Pending", "info");
+    if (state.errors.graphics) {
+      setBadge(dom.gfxVulkanBadge, "Unavailable (probe failed)", "err");
+      dom.gfxGpuName.textContent = "Unavailable";
+      dom.gfxVulkanVersion.textContent = "Unavailable";
+      dom.gfxRecommendedDxvk.textContent = "Unavailable";
+      setBadge(dom.gfxActiveWrapper, "Unavailable", "err");
+    } else {
+      setBadge(dom.gfxVulkanBadge, "Probing...", "info");
+      dom.gfxGpuName.textContent = "Probing...";
+      dom.gfxVulkanVersion.textContent = "Probing...";
+      dom.gfxRecommendedDxvk.textContent = "Pending";
+      setBadge(dom.gfxActiveWrapper, "Pending", "info");
+    }
     dom.btnRemoveWrapper.hidden = true;
     dom.gfxVulkanAdvisory.hidden = true;
   } else {
@@ -1066,7 +1163,7 @@ function renderGraphicsView() {
     state.busy.wrapperRemove;
 
   dom.btnRemoveWrapper.disabled = busyAnyGfx;
-  dom.btnRemoveWrapper.textContent = state.busy.wrapperRemove ? "Removing..." : "Remove wrapper";
+  setButtonText(dom.btnRemoveWrapper, state.busy.wrapperRemove ? "Removing..." : "Remove wrapper");
 
   for (const radio of dom.dxvkVersionRadios) {
     radio.disabled = busyAnyGfx;
@@ -1078,34 +1175,42 @@ function renderGraphicsView() {
   dom.dxvkAllowFse.disabled = busyAnyGfx;
 
   dom.btnInstallDxvk.disabled = busyAnyGfx;
-  dom.btnInstallDxvk.textContent = state.busy.dxvkInstall
-    ? "Downloading and verifying SHA-256..."
-    : "Install DXVK";
+  setButtonText(
+    dom.btnInstallDxvk,
+    state.busy.dxvkInstall ? "Downloading and verifying SHA-256..." : "Install DXVK"
+  );
 
   dom.btnSaveDxvkConf.disabled = busyAnyGfx;
-  dom.btnSaveDxvkConf.textContent = state.busy.dxvkConfSave ? "Saving..." : "Save dxvk.conf";
+  setButtonText(dom.btnSaveDxvkConf, state.busy.dxvkConfSave ? "Saving..." : "Save dxvk.conf");
 
   dom.btnPickDgVoodooDll.disabled = busyAnyGfx;
   dom.btnPickDgVoodooConf.disabled = busyAnyGfx;
   dom.btnClearDgVoodooConf.disabled = busyAnyGfx;
   dom.btnImportDgVoodoo.disabled = busyAnyGfx;
-  dom.btnImportDgVoodoo.textContent = state.busy.dgVoodooImport ? "Importing..." : "Import dgVoodoo2";
+  setButtonText(dom.btnImportDgVoodoo, state.busy.dgVoodooImport ? "Importing..." : "Import dgVoodoo2");
 }
 
 function renderStagingView(focusTarget) {
   const hasGameDir = Boolean(state.env && state.env.gameDir);
+  const envFailed = isEnvFailed();
   const staging = state.staging;
 
   renderNoticeSlot(dom.stagingNoticeSlot, state.notices.staging);
 
   if (!hasGameDir || !staging) {
-    setBadge(dom.stagingCountBadge, "0 / 0 staged", "muted");
+    if (envFailed) {
+      setBadge(dom.stagingCountBadge, "Unavailable", "err");
+    } else if (hasGameDir && state.errors.staging) {
+      setBadge(dom.stagingCountBadge, "Unavailable (probe failed)", "err");
+    } else {
+      setBadge(dom.stagingCountBadge, "0 / 0 staged", "muted");
+    }
     dom.stagingDirText.textContent = "Not available";
     dom.stagingBackupText.textContent = "Not available";
-    dom.scopeAll.textContent = "All (0)";
-    dom.scopeStaged.textContent = "Staged (0)";
-    dom.scopeRoot.textContent = "Root (0)";
-    dom.scopeTracks.textContent = "Tracks (0)";
+    setButtonText(dom.scopeAll, "All (0)");
+    setButtonText(dom.scopeStaged, "Staged (0)");
+    setButtonText(dom.scopeRoot, "Root (0)");
+    setButtonText(dom.scopeTracks, "Tracks (0)");
     dom.stagingSearch.disabled = true;
     for (const pill of dom.scopeButtons) {
       pill.disabled = true;
@@ -1115,9 +1220,13 @@ function renderStagingView(focusTarget) {
     }
     dom.stagingTbody.replaceChildren();
     dom.stagingEmptyState.hidden = false;
-    dom.stagingEmptyState.textContent = hasGameDir
-      ? "Loading .MIX staging targets..."
-      : "Select your WRC 4 folder in Pre-Flight to manage .MIX mod staging.";
+    dom.stagingEmptyState.textContent = envFailed
+      ? "Environment detection failed; mod staging unavailable."
+      : hasGameDir && state.errors.staging
+        ? "Could not load .MIX staging targets."
+        : hasGameDir
+          ? "Loading .MIX staging targets..."
+          : "Select your WRC 4 folder in Pre-Flight to manage .MIX mod staging.";
     return;
   }
 
@@ -1143,10 +1252,10 @@ function renderStagingView(focusTarget) {
   dom.stagingDirText.textContent = staging.stagingDir;
   dom.stagingBackupText.textContent = staging.backupDir;
 
-  dom.scopeAll.textContent = "All (" + totalCount + ")";
-  dom.scopeStaged.textContent = "Staged (" + stagedCount + ")";
-  dom.scopeRoot.textContent = "Root (" + rootCount + ")";
-  dom.scopeTracks.textContent = "Tracks (" + tracksCount + ")";
+  setButtonText(dom.scopeAll, "All (" + totalCount + ")");
+  setButtonText(dom.scopeStaged, "Staged (" + stagedCount + ")");
+  setButtonText(dom.scopeRoot, "Root (" + rootCount + ")");
+  setButtonText(dom.scopeTracks, "Tracks (" + tracksCount + ")");
 
   const needle = state.stagingFilterText.trim().toLowerCase();
   const filteredTargets = staging.allowlistedTargets.filter((target) => {
@@ -1311,15 +1420,40 @@ async function initializeApp() {
     return;
   }
   state.busy.init = true;
+  state.env = null;
+  state.config = null;
+  state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+  state.configReadOnlyDraft = false;
+  state.lastConfigSave = null;
+  state.graphics = null;
+  state.firewall = null;
+  state.cpu = null;
   state.cpuError = null;
+  state.staging = null;
+  state.launchResult = null;
   state.pendingRestoreTarget = null;
+  state.errors = {
+    env: null,
+    config: null,
+    firewall: null,
+    graphics: null,
+    staging: null,
+  };
   state.notices.global = null;
   state.notices.dir = null;
+  state.notices.config = null;
+  state.notices.graphics = null;
+  state.notices.firewall = null;
+  state.notices.launch = null;
+  state.notices.staging = null;
+  syncConfigFormFromDraft();
   renderAll();
 
   try {
     state.env = await api.detectEnvironment();
-  } catch (err) {
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.errors.env = err;
     state.notices.global = {
       tone: "err",
       title: "Environment detection failed (" + err.code + ")",
@@ -1350,12 +1484,14 @@ async function initializeApp() {
   if (cfgRes.status === "fulfilled") {
     state.config = cfgRes.value;
     state.configDraft = cloneData(cfgRes.value);
+    state.errors.config = null;
     state.notices.config = null;
   } else {
     const err = normalizeError(cfgRes.reason);
     if (err.code === "CONFIG_NOT_FOUND") {
       state.config = null;
       state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+      state.errors.config = null;
       state.notices.config = {
         tone: "info",
         title: "Config.ini not found",
@@ -1365,6 +1501,7 @@ async function initializeApp() {
     } else {
       state.config = null;
       state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+      state.errors.config = err;
       state.notices.config = {
         tone: "err",
         title: "Could not read Config.ini (" + err.code + ")",
@@ -1377,9 +1514,12 @@ async function initializeApp() {
 
   if (fwRes.status === "fulfilled") {
     state.firewall = fwRes.value;
+    state.errors.firewall = null;
     state.notices.firewall = null;
   } else {
     const err = normalizeError(fwRes.reason);
+    state.firewall = null;
+    state.errors.firewall = err;
     state.notices.firewall = {
       tone: "err",
       title: "Firewall probe failed (" + err.code + ")",
@@ -1401,9 +1541,12 @@ async function initializeApp() {
   if (hasGameDir) {
     if (gfxRes.status === "fulfilled" && gfxRes.value) {
       applyGraphicsProbeResult(gfxRes.value);
+      state.errors.graphics = null;
       state.notices.graphics = null;
     } else if (gfxRes.status === "rejected") {
       const err = normalizeError(gfxRes.reason);
+      state.graphics = null;
+      state.errors.graphics = err;
       state.notices.graphics = {
         tone: "err",
         title: "Graphics probe failed (" + err.code + ")",
@@ -1414,9 +1557,12 @@ async function initializeApp() {
 
     if (stgRes.status === "fulfilled" && stgRes.value) {
       state.staging = stgRes.value;
+      state.errors.staging = null;
       state.notices.staging = null;
     } else if (stgRes.status === "rejected") {
       const err = normalizeError(stgRes.reason);
+      state.staging = null;
+      state.errors.staging = err;
       state.notices.staging = {
         tone: "err",
         title: "Mod staging probe failed (" + err.code + ")",
@@ -1449,6 +1595,13 @@ async function handleBrowseGameDir() {
     }
 
     state.env = await api.setManualGameDir(selected);
+    state.graphics = null;
+    state.firewall = null;
+    state.staging = null;
+    state.errors.env = null;
+    state.errors.graphics = null;
+    state.errors.firewall = null;
+    state.errors.staging = null;
     state.pendingRestoreTarget = null;
     state.notices.dir = {
       tone: "ok",
@@ -1458,6 +1611,7 @@ async function handleBrowseGameDir() {
     };
     state.notices.global = null;
     state.notices.graphics = null;
+    state.notices.firewall = null;
     state.notices.staging = null;
     state.notices.launch = null;
 
@@ -1469,8 +1623,11 @@ async function handleBrowseGameDir() {
 
     if (gfxRes.status === "fulfilled") {
       applyGraphicsProbeResult(gfxRes.value);
+      state.errors.graphics = null;
     } else {
       const err = normalizeError(gfxRes.reason);
+      state.graphics = null;
+      state.errors.graphics = err;
       state.notices.graphics = {
         tone: "err",
         title: "Graphics probe failed (" + err.code + ")",
@@ -1481,9 +1638,12 @@ async function handleBrowseGameDir() {
 
     if (fwRes.status === "fulfilled") {
       state.firewall = fwRes.value;
+      state.errors.firewall = null;
       state.notices.firewall = null;
     } else {
       const err = normalizeError(fwRes.reason);
+      state.firewall = null;
+      state.errors.firewall = err;
       state.notices.firewall = {
         tone: "err",
         title: "Firewall probe failed (" + err.code + ")",
@@ -1494,8 +1654,11 @@ async function handleBrowseGameDir() {
 
     if (stgRes.status === "fulfilled") {
       state.staging = stgRes.value;
+      state.errors.staging = null;
     } else {
       const err = normalizeError(stgRes.reason);
+      state.staging = null;
+      state.errors.staging = err;
       state.notices.staging = {
         tone: "err",
         title: "Mod staging probe failed (" + err.code + ")",
@@ -2020,7 +2183,7 @@ async function handleRemoveWrapper() {
 }
 
 async function handleFirewallToggle(enable) {
-  if (state.busy.firewall || !state.env || !state.env.gameDir) {
+  if (state.busy.firewall || (enable && (!state.env || !state.env.gameDir))) {
     return;
   }
 
