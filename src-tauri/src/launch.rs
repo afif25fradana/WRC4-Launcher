@@ -2,6 +2,8 @@ use std::ffi::{OsStr, OsString, c_void};
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
+use tauri::Manager;
+
 use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, WIN32_ERROR};
 use windows::Win32::System::SystemInformation::{
     CpuSetInformation, GROUP_AFFINITY, GetLogicalProcessorInformationEx,
@@ -362,12 +364,16 @@ pub(crate) fn build_quoted_command_line(exe_path: &Path) -> Result<Vec<u16>, Lau
 }
 
 #[tauri::command]
-pub fn launch_wrc4(
-    state: tauri::State<'_, AppState>,
+pub async fn launch_wrc4(
+    app: tauri::AppHandle,
     affinity_mode: AffinityMode,
 ) -> Result<LaunchResult, LauncherError> {
-    let settings_path = settings::default_settings_path()?;
-    launch_wrc4_with(&state, affinity_mode, &settings_path)
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let settings_path = settings::default_settings_path()?;
+        launch_wrc4_with(&state, affinity_mode, &settings_path)
+    })
+    .await
 }
 
 pub(crate) fn resolve_effective_affinity(

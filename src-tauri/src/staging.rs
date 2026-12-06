@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tauri::Manager;
 use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -197,34 +198,42 @@ pub fn get_staging_status(
 }
 
 #[tauri::command]
-pub fn stage_mod_file(
-    state: tauri::State<'_, AppState>,
+pub async fn stage_mod_file(
+    app: tauri::AppHandle,
     target_relative_path: String,
     mod_source_path: String,
 ) -> Result<StagingStatus, LauncherError> {
-    let game_dir = crate::require_pinned_game_dir(&state)?;
-    stage_mod_file_with(
-        &game_dir,
-        &target_relative_path,
-        &mod_source_path,
-        &VANILLA_MIX_FILES,
-        is_wrc4_process_running,
-        hard_link_paths,
-    )
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let game_dir = crate::require_pinned_game_dir(&state)?;
+        stage_mod_file_with(
+            &game_dir,
+            &target_relative_path,
+            &mod_source_path,
+            &VANILLA_MIX_FILES,
+            is_wrc4_process_running,
+            hard_link_paths,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn restore_vanilla_file(
-    state: tauri::State<'_, AppState>,
+pub async fn restore_vanilla_file(
+    app: tauri::AppHandle,
     target_relative_path: String,
 ) -> Result<StagingStatus, LauncherError> {
-    let game_dir = crate::require_pinned_game_dir(&state)?;
-    restore_vanilla_file_with(
-        &game_dir,
-        &target_relative_path,
-        &VANILLA_MIX_FILES,
-        is_wrc4_process_running,
-    )
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let game_dir = crate::require_pinned_game_dir(&state)?;
+        restore_vanilla_file_with(
+            &game_dir,
+            &target_relative_path,
+            &VANILLA_MIX_FILES,
+            is_wrc4_process_running,
+        )
+    })
+    .await
 }
 
 pub(crate) fn is_wrc4_process_running() -> Result<bool, LauncherError> {

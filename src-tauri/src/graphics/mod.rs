@@ -6,6 +6,7 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 
 use crate::dto::{
     ActiveWrapper, DxvkSettings, DxvkVersionId, GraphicsPipelineLibraryMode, GraphicsStatus,
@@ -538,29 +539,35 @@ pub fn remove_d3d9_wrapper_with(
 }
 
 #[tauri::command]
-pub fn probe_graphics_status(
-    state: tauri::State<'_, AppState>,
-) -> Result<GraphicsStatus, LauncherError> {
-    probe_graphics_status_with(&state, vulkan::probe_vulkan_live())
+pub async fn probe_graphics_status(app: tauri::AppHandle) -> Result<GraphicsStatus, LauncherError> {
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        probe_graphics_status_with(&state, vulkan::probe_vulkan_live())
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn install_dxvk(
+pub async fn install_dxvk(
     version: DxvkVersionId,
     settings: DxvkSettings,
     replace_existing: bool,
-    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<GraphicsStatus, LauncherError> {
-    let settings_path = settings::default_settings_path()?;
-    install_dxvk_with(
-        &state,
-        version,
-        settings,
-        replace_existing,
-        &settings_path,
-        download::download_bytes,
-        vulkan::probe_vulkan_live(),
-    )
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let settings_path = settings::default_settings_path()?;
+        install_dxvk_with(
+            &state,
+            version,
+            settings,
+            replace_existing,
+            &settings_path,
+            download::download_bytes,
+            vulkan::probe_vulkan_live(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -573,27 +580,35 @@ pub fn save_dxvk_config(
 }
 
 #[tauri::command]
-pub fn import_dgvoodoo2(
+pub async fn import_dgvoodoo2(
     dll_path: String,
     conf_path: Option<String>,
     replace_existing: bool,
-    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<GraphicsStatus, LauncherError> {
-    import_dgvoodoo2_with(
-        &state,
-        &dll_path,
-        conf_path.as_deref(),
-        replace_existing,
-        vulkan::probe_vulkan_live(),
-    )
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        import_dgvoodoo2_with(
+            &state,
+            &dll_path,
+            conf_path.as_deref(),
+            replace_existing,
+            vulkan::probe_vulkan_live(),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn remove_d3d9_wrapper(
+pub async fn remove_d3d9_wrapper(
     confirm_unknown: bool,
-    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<GraphicsStatus, LauncherError> {
-    remove_d3d9_wrapper_with(&state, confirm_unknown, vulkan::probe_vulkan_live())
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        remove_d3d9_wrapper_with(&state, confirm_unknown, vulkan::probe_vulkan_live())
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -5,12 +5,520 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>WRC4-Launcher</title>
     <link rel="stylesheet" href="styles.css" />
+    <script src="main.js" defer></script>
   </head>
   <body>
-    <main class="launcher-shell">
-      <h1>WRC4-Launcher</h1>
-      <p id="launcher-status">Initializing...</p>
-    </main>
-    <script src="main.js" defer></script>
+    <svg class="icon-sprite" aria-hidden="true" hidden>
+      <symbol id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 12.5l4.5 4.5L19 7.5" />
+      </symbol>
+      <symbol id="icon-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M4 7h16M4 17h16M9 4v6M15 14v6" />
+      </symbol>
+      <symbol id="icon-gpu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="6" width="18" height="12" rx="2" />
+        <circle cx="9" cy="12" r="2.5" />
+        <path d="M15 10h3M15 14h3M7 18v2M17 18v2" />
+      </symbol>
+      <symbol id="icon-layers" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 4l8 4.5-8 4.5-8-4.5L12 4z" />
+        <path d="M4 12.5l8 4.5 8-4.5M4 16.5l8 4.5 8-4.5" />
+      </symbol>
+      <symbol id="icon-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+      </symbol>
+      <symbol id="icon-shield" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3l7 3v5c0 4.5-3 8.2-7 10-4-1.8-7-5.5-7-10V6l7-3z" />
+      </symbol>
+      <symbol id="icon-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M7 5.5l11 6.5-11 6.5V5.5z" />
+      </symbol>
+      <symbol id="icon-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4" />
+      </symbol>
+      <symbol id="icon-warning" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 4L3 19h18L12 4z" />
+        <path d="M12 10v4M12 17h.01" />
+      </symbol>
+    </svg>
+
+    <div class="app-shell">
+      <aside class="rail-nav-panel" aria-label="Launcher navigation">
+        <div class="brand-block">
+          <span class="brand-title">WRC4-Launcher</span>
+          <span class="brand-subtitle tabular-nums">Steam AppID 256330</span>
+        </div>
+
+        <nav class="rail-nav" aria-label="Primary sections">
+          <button type="button" class="nav-item" data-nav="preflight" aria-current="page">
+            <svg class="icon" aria-hidden="true"><use href="#icon-check"></use></svg>
+            <span>Pre-Flight</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="config">
+            <svg class="icon" aria-hidden="true"><use href="#icon-sliders"></use></svg>
+            <span>Display &amp; Config</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="graphics">
+            <svg class="icon" aria-hidden="true"><use href="#icon-gpu"></use></svg>
+            <span>Graphics</span>
+          </button>
+          <button type="button" class="nav-item" data-nav="staging">
+            <svg class="icon" aria-hidden="true"><use href="#icon-layers"></use></svg>
+            <span>Mod Staging</span>
+          </button>
+        </nav>
+      </aside>
+
+      <main id="main-workspace" class="workspace">
+        <header class="workspace-header">
+          <h1 id="view-title" class="workspace-title">Pre-Flight</h1>
+          <div class="workspace-header-actions">
+            <button type="button" class="btn btn-secondary" id="btn-refresh-all">
+              <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>
+              <span>Refresh status</span>
+            </button>
+          </div>
+        </header>
+
+        <div id="global-banner-slot" class="global-banner-slot" role="region" aria-label="Environment alerts" aria-live="polite"></div>
+
+        <div class="workspace-body">
+          <!-- View 1: Pre-Flight -->
+          <div class="view-panel" data-view="preflight">
+            <section class="panel-section">
+              <div class="section-header">
+                <h2>Game installation and Steam</h2>
+                <div class="section-actions">
+                  <button type="button" class="btn btn-secondary" id="btn-browse-game-dir">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
+                    <span>Browse folder...</span>
+                  </button>
+                </div>
+              </div>
+
+              <dl class="kv-grid">
+                <div class="kv-row">
+                  <dt>Install folder</dt>
+                  <dd class="kv-value-wrap">
+                    <span id="env-game-dir" class="mono path-text">Detecting...</span>
+                    <span id="env-game-dir-source" class="badge badge-info">Pending</span>
+                  </dd>
+                </div>
+                <div class="kv-row">
+                  <dt>Steam session</dt>
+                  <dd class="kv-value-wrap">
+                    <span id="env-steam-status" class="badge badge-info">Checking...</span>
+                    <span id="env-steam-cloud-badge" class="badge badge-warn" hidden>Steam Cloud active</span>
+                  </dd>
+                </div>
+              </dl>
+              <div id="preflight-dir-notice" class="notice-slot" role="status" aria-live="polite"></div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-header">
+                <h2>System readiness</h2>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table readiness-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">Subsystem</th>
+                      <th scope="col">State</th>
+                      <th scope="col">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="readiness-tbody"></tbody>
+                </table>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-header">
+                <h2>Outbound firewall (RakNet UDP block)</h2>
+                <span id="firewall-state-badge" class="badge badge-info">Checking...</span>
+              </div>
+              <p class="section-desc">
+                Blocks outbound WRC4.exe traffic via Windows Firewall rule
+                <code class="mono">WRC4-Launcher Outbound Block (WRC4.exe)</code>.
+              </p>
+              <div class="inline-actions">
+                <button type="button" class="btn btn-secondary" id="btn-firewall-enable">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-shield"></use></svg>
+                  <span>Block WRC4.exe outbound (UAC)</span>
+                </button>
+                <button type="button" class="btn btn-secondary" id="btn-firewall-disable">
+                  <span>Remove outbound block (UAC)</span>
+                </button>
+              </div>
+              <p id="firewall-rules-detail" class="caption-text mono" hidden></p>
+              <div id="firewall-notice" class="notice-slot" role="status" aria-live="polite"></div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-header">
+                <h2>CPU scheduling and launch affinity</h2>
+                <span id="cpu-topology-summary" class="badge badge-info tabular-nums">Probing...</span>
+              </div>
+              <p id="cpu-topology-detail" class="section-desc tabular-nums">
+                Detecting processor topology...
+              </p>
+              <fieldset class="radio-group" id="affinity-fieldset">
+                <legend class="sr-only">CPU affinity mode</legend>
+                <label class="radio-option" for="affinity-default">
+                  <input type="radio" id="affinity-default" name="affinityMode" value="Default" />
+                  <span class="radio-option-text">
+                    <span class="radio-option-title">Windows default (no pinning)</span>
+                    <span class="radio-option-hint">Recommended for uniform CPUs or OS-managed scheduling.</span>
+                  </span>
+                </label>
+                <label class="radio-option" for="affinity-soft">
+                  <input type="radio" id="affinity-soft" name="affinityMode" value="SoftPCores" />
+                  <span class="radio-option-text">
+                    <span class="radio-option-title">Soft P-core preference</span>
+                    <span class="radio-option-hint">Assigns Performance-core CPU Sets on hybrid processors without locking out E-cores.</span>
+                  </span>
+                </label>
+                <label class="radio-option" for="affinity-hard">
+                  <input type="radio" id="affinity-hard" name="affinityMode" value="HardPCoresCap" />
+                  <span class="radio-option-text">
+                    <span class="radio-option-title">Hard P-core cap</span>
+                    <span class="radio-option-hint" id="affinity-hardcap-hint">Pins process affinity mask strictly to P-cores (single processor group, up to 64 logical CPUs).</span>
+                  </span>
+                </label>
+              </fieldset>
+            </section>
+          </div>
+
+          <!-- View 2: Display & Config -->
+          <div class="view-panel" data-view="config" hidden>
+            <div id="config-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
+            <div id="config-readonly-warning" class="banner banner-warn" hidden></div>
+            <div id="config-cloud-warning" class="banner banner-warn" hidden></div>
+
+            <form id="config-form" novalidate>
+              <section class="panel-section">
+                <div class="section-header">
+                  <h2>Config.ini target and protection</h2>
+                  <span id="config-file-badge" class="badge badge-info">Pending</span>
+                </div>
+                <dl class="kv-grid">
+                  <div class="kv-row">
+                    <dt>Config path</dt>
+                    <dd><span id="config-path-text" class="mono path-text">Detecting...</span></dd>
+                  </div>
+                </dl>
+                <label class="checkbox-row" for="cfg-read-only">
+                  <input type="checkbox" id="cfg-read-only" />
+                  <span>Protect Config.ini (Read-Only)</span>
+                </label>
+                <p class="caption-text">
+                  Saving creates an immutable <code class="mono">Config.ini.bak</code> baseline once if one does not already exist.
+                </p>
+              </section>
+
+              <section class="panel-section">
+                <div class="section-header">
+                  <h2>Video configuration</h2>
+                </div>
+                <div class="form-grid-3">
+                  <div class="field">
+                    <label for="cfg-width">Width (px)</label>
+                    <input type="number" id="cfg-width" min="1" step="1" class="tabular-nums" required />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-height">Height (px)</label>
+                    <input type="number" id="cfg-height" min="1" step="1" class="tabular-nums" required />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-refresh-rate">Refresh rate (Hz)</label>
+                    <input type="number" id="cfg-refresh-rate" min="1" step="1" class="tabular-nums" required />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-video-device">Video device ID</label>
+                    <input type="number" id="cfg-video-device" min="0" step="1" class="tabular-nums" required />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-multisample">Multisample quality</label>
+                    <input type="number" id="cfg-multisample" min="0" step="1" class="tabular-nums" required />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-language-id">Language ID</label>
+                    <input type="number" id="cfg-language-id" min="0" step="1" class="tabular-nums" required />
+                  </div>
+                </div>
+
+                <div class="checkbox-grid">
+                  <label class="checkbox-row" for="cfg-widescreen">
+                    <input type="checkbox" id="cfg-widescreen" />
+                    <span>WideScreen</span>
+                  </label>
+                  <label class="checkbox-row" for="cfg-windowed">
+                    <input type="checkbox" id="cfg-windowed" />
+                    <span>Windowed</span>
+                  </label>
+                  <label class="checkbox-row" for="cfg-triple-monitor">
+                    <input type="checkbox" id="cfg-triple-monitor" />
+                    <span>TripleMonitor</span>
+                  </label>
+                  <label class="checkbox-row" for="cfg-vsync">
+                    <input type="checkbox" id="cfg-vsync" />
+                    <span>VSync</span>
+                  </label>
+                </div>
+              </section>
+
+              <section class="panel-section">
+                <div class="section-header">
+                  <h2>Audio configuration</h2>
+                </div>
+                <div class="form-grid-3">
+                  <div class="field">
+                    <label for="cfg-audio-device">Audio device ID</label>
+                    <input type="number" id="cfg-audio-device" min="0" step="1" class="tabular-nums" required />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-voices">Voices</label>
+                    <input type="number" id="cfg-voices" min="0" step="1" class="tabular-nums" required />
+                  </div>
+                  <div class="field">
+                    <label for="cfg-speakers">Speakers</label>
+                    <input type="text" id="cfg-speakers" list="speakers-presets" required />
+                    <datalist id="speakers-presets">
+                      <option value="Stereo"></option>
+                      <option value="5.1"></option>
+                      <option value="7.1"></option>
+                      <option value="Headphones"></option>
+                      <option value="Mono"></option>
+                    </datalist>
+                  </div>
+                </div>
+                <div class="checkbox-grid">
+                  <label class="checkbox-row" for="cfg-mute">
+                    <input type="checkbox" id="cfg-mute" />
+                    <span>Mute audio</span>
+                  </label>
+                </div>
+              </section>
+
+              <div class="form-footer-actions">
+                <button type="submit" class="btn btn-primary" id="btn-save-config">Save Config.ini</button>
+                <button type="button" class="btn btn-secondary" id="btn-reset-config">Discard unsaved edits</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- View 3: Graphics -->
+          <div class="view-panel" data-view="graphics" hidden>
+            <div id="graphics-overlay-warning" class="banner banner-warn" hidden></div>
+            <div id="graphics-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
+
+            <section class="panel-section">
+              <div class="section-header">
+                <h2>Vulkan probe and active d3d9.dll slot</h2>
+                <span id="gfx-vulkan-badge" class="badge badge-info">Pending</span>
+              </div>
+              <dl class="kv-grid">
+                <div class="kv-row">
+                  <dt>Detected GPU</dt>
+                  <dd><span id="gfx-gpu-name">Not probed</span></dd>
+                </div>
+                <div class="kv-row">
+                  <dt>Vulkan API</dt>
+                  <dd><span id="gfx-vulkan-version" class="mono tabular-nums">Not detected</span></dd>
+                </div>
+                <div class="kv-row">
+                  <dt>Recommended DXVK</dt>
+                  <dd><span id="gfx-recommended-dxvk">None</span></dd>
+                </div>
+                <div class="kv-row">
+                  <dt>Active d3d9.dll</dt>
+                  <dd class="kv-value-wrap">
+                    <span id="gfx-active-wrapper" class="badge badge-info">Unknown</span>
+                    <button type="button" class="btn btn-secondary" id="btn-remove-wrapper" hidden>Remove wrapper</button>
+                  </dd>
+                </div>
+              </dl>
+              <div id="gfx-vulkan-advisory" class="banner banner-info" hidden></div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-header">
+                <h2>DXVK installer and dxvk.conf</h2>
+              </div>
+              <fieldset class="radio-group radio-group-inline" id="dxvk-version-fieldset">
+                <legend class="sr-only">DXVK release version</legend>
+                <label class="radio-option" for="dxvk-v3-2">
+                  <input type="radio" id="dxvk-v3-2" name="dxvkVersion" value="V3_2" />
+                  <span class="radio-option-text">
+                    <span class="radio-option-title">DXVK v3.2</span>
+                    <span class="radio-option-hint">Requires Vulkan 1.4+ driver support.</span>
+                  </span>
+                </label>
+                <label class="radio-option" for="dxvk-v2-7-1">
+                  <input type="radio" id="dxvk-v2-7-1" name="dxvkVersion" value="V2_7_1" checked />
+                  <span class="radio-option-text">
+                    <span class="radio-option-title">DXVK v2.7.1</span>
+                    <span class="radio-option-hint">Compatible with Vulkan 1.3 drivers.</span>
+                  </span>
+                </label>
+              </fieldset>
+
+              <div class="form-grid-3 dxvk-grid">
+                <div class="field">
+                  <label for="dxvk-max-fps">Max frame rate (0 or 30-240)</label>
+                  <input type="number" id="dxvk-max-fps" min="0" max="240" step="1" class="tabular-nums" />
+                </div>
+                <div class="field">
+                  <label for="dxvk-present-interval">Present interval (-1 to 2)</label>
+                  <select id="dxvk-present-interval" class="tabular-nums">
+                    <option value="-1">-1 (Use application setting)</option>
+                    <option value="0">0 (Immediate / VSync off)</option>
+                    <option value="1">1 (VSync)</option>
+                    <option value="2">2 (Half refresh VSync)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="dxvk-gpl">Graphics pipeline library</label>
+                  <select id="dxvk-gpl">
+                    <option value="Auto">Auto</option>
+                    <option value="True">True</option>
+                    <option value="False">False</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="checkbox-grid">
+                <label class="checkbox-row" for="dxvk-dpi-aware">
+                  <input type="checkbox" id="dxvk-dpi-aware" />
+                  <span>DPI aware (d3d9.dpiAware)</span>
+                </label>
+                <label class="checkbox-row" for="dxvk-allow-fse">
+                  <input type="checkbox" id="dxvk-allow-fse" />
+                  <span>Allow fullscreen exclusive (dxvk.allowFse)</span>
+                </label>
+              </div>
+
+              <div class="inline-actions">
+                <button type="button" class="btn btn-primary" id="btn-install-dxvk">Install DXVK</button>
+                <button type="button" class="btn btn-secondary" id="btn-save-dxvk-conf">Save dxvk.conf</button>
+              </div>
+            </section>
+
+            <section class="panel-section">
+              <div class="section-header">
+                <h2>dgVoodoo2 local x86 import</h2>
+              </div>
+              <p class="section-desc">
+                Import a local 32-bit (x86) <code class="mono">d3d9.dll</code> from dgVoodoo2 when Vulkan is unavailable or preferred.
+              </p>
+              <div class="picker-stack">
+                <div class="picker-row">
+                  <span class="picker-label">32-bit d3d9.dll (required)</span>
+                  <span id="dgvoodoo-dll-path" class="mono path-text">No file selected</span>
+                  <button type="button" class="btn btn-secondary" id="btn-pick-dgvoodoo-dll">Browse DLL...</button>
+                </div>
+                <div class="picker-row">
+                  <span class="picker-label">dgVoodoo.conf (optional)</span>
+                  <span id="dgvoodoo-conf-path" class="mono path-text">None</span>
+                  <div class="inline-actions">
+                    <button type="button" class="btn btn-secondary" id="btn-pick-dgvoodoo-conf">Browse conf...</button>
+                    <button type="button" class="btn btn-secondary" id="btn-clear-dgvoodoo-conf" hidden>Clear</button>
+                  </div>
+                </div>
+              </div>
+              <div class="inline-actions">
+                <button type="button" class="btn btn-secondary" id="btn-import-dgvoodoo">Import dgVoodoo2</button>
+              </div>
+            </section>
+          </div>
+
+          <!-- View 4: Mod Staging -->
+          <div class="view-panel staging-view" data-view="staging" hidden>
+            <div id="staging-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
+
+            <section class="panel-section staging-summary-section">
+              <div class="section-header">
+                <h2>Allowlisted .MIX targets</h2>
+                <span id="staging-count-badge" class="badge badge-info tabular-nums">0 / 0 staged</span>
+              </div>
+              <dl class="kv-grid">
+                <div class="kv-row">
+                  <dt>Staging folder</dt>
+                  <dd><span id="staging-dir-text" class="mono path-text">Not available</span></dd>
+                </div>
+                <div class="kv-row">
+                  <dt>Vanilla backup</dt>
+                  <dd><span id="staging-backup-text" class="mono path-text">Not available</span></dd>
+                </div>
+              </dl>
+
+              <div class="staging-toolbar">
+                <div class="field staging-search-field">
+                  <label for="staging-search" class="sr-only">Filter .mix target</label>
+                  <input type="search" id="staging-search" placeholder="Filter .mix target (e.g. Data.mix or Tracks)" />
+                </div>
+                <div class="scope-pills" role="group" aria-label="Filter targets by scope">
+                  <button type="button" class="pill-btn is-active" data-scope="all" id="scope-all" aria-pressed="true">All (0)</button>
+                  <button type="button" class="pill-btn" data-scope="staged" id="scope-staged" aria-pressed="false">Staged (0)</button>
+                  <button type="button" class="pill-btn" data-scope="root" id="scope-root" aria-pressed="false">Root (0)</button>
+                  <button type="button" class="pill-btn" data-scope="tracks" id="scope-tracks" aria-pressed="false">Tracks (0)</button>
+                </div>
+              </div>
+            </section>
+
+            <div class="staging-table-container">
+              <table class="data-table staging-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Target</th>
+                    <th scope="col">State</th>
+                    <th scope="col">Deploy mode</th>
+                    <th scope="col">SHA-256</th>
+                    <th scope="col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="staging-tbody"></tbody>
+              </table>
+              <p id="staging-empty-state" class="empty-state" hidden></p>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer class="rail-footer" aria-label="Game launch controls">
+        <div class="rail-preflight-summary" id="rail-preflight-summary">
+          <div class="rail-meta-row">
+            <span class="rail-meta-label">Steam</span>
+            <span class="rail-meta-value" id="rail-steam-status">Checking...</span>
+          </div>
+          <div class="rail-meta-row">
+            <span class="rail-meta-label">Wrapper</span>
+            <span class="rail-meta-value" id="rail-wrapper-status">Checking...</span>
+          </div>
+        </div>
+
+        <button type="button" class="btn btn-primary btn-launch" id="btn-launch-wrc4">
+          <svg class="icon" aria-hidden="true"><use href="#icon-play"></use></svg>
+          <span>Launch WRC 4</span>
+        </button>
+
+        <div id="launch-feedback-slot" class="launch-feedback" role="status" aria-live="polite" hidden></div>
+      </footer>
+    </div>
+
+    <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="dialog-title" aria-describedby="dialog-desc">
+      <div class="dialog-surface">
+        <div class="dialog-header">
+          <svg class="icon dialog-icon" aria-hidden="true"><use href="#icon-warning"></use></svg>
+          <h2 id="dialog-title" class="dialog-title">Confirm action</h2>
+        </div>
+        <p id="dialog-desc" class="dialog-desc"></p>
+        <div class="dialog-actions">
+          <button type="button" class="btn btn-secondary" id="dialog-cancel-btn" autofocus>Cancel</button>
+          <button type="button" class="btn btn-primary" id="dialog-confirm-btn">Confirm</button>
+        </div>
+      </div>
+    </dialog>
   </body>
 </html>

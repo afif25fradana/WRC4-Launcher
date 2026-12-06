@@ -108,59 +108,62 @@ where
 }
 
 #[tauri::command]
-pub fn query_firewall_status() -> Result<FirewallStatus, LauncherError> {
-    run_on_sta_thread(|| {
-        let policy: INetFwPolicy2 =
-            // SAFETY: COM STA is initialized on this thread; instantiating `NetFwPolicy2`.
-            match unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) } {
-                Ok(p) => p,
+pub async fn query_firewall_status() -> Result<FirewallStatus, LauncherError> {
+    crate::run_blocking(|| {
+        run_on_sta_thread(|| {
+            let policy: INetFwPolicy2 =
+                // SAFETY: COM STA is initialized on this thread; instantiating `NetFwPolicy2`.
+                match unsafe { CoCreateInstance(&NetFwPolicy2, None, CLSCTX_INPROC_SERVER) } {
+                    Ok(p) => p,
+                    Err(err) => return map_query_hresult(err.code()),
+                };
+
+            // SAFETY: `policy` is a valid `INetFwPolicy2` COM interface.
+            let rules = match unsafe { policy.Rules() } {
+                Ok(r) => r,
                 Err(err) => return map_query_hresult(err.code()),
             };
 
-        // SAFETY: `policy` is a valid `INetFwPolicy2` COM interface.
-        let rules = match unsafe { policy.Rules() } {
-            Ok(r) => r,
-            Err(err) => return map_query_hresult(err.code()),
-        };
+            let rule_name = BSTR::from(FIREWALL_RULE_NAME);
+            // SAFETY: `rules` is a valid `INetFwRules` COM interface; `rule_name` is a valid BSTR.
+            let rule = match unsafe { rules.Item(&rule_name) } {
+                Ok(r) => r,
+                Err(err) => return map_query_hresult(err.code()),
+            };
 
-        let rule_name = BSTR::from(FIREWALL_RULE_NAME);
-        // SAFETY: `rules` is a valid `INetFwRules` COM interface; `rule_name` is a valid BSTR.
-        let rule = match unsafe { rules.Item(&rule_name) } {
-            Ok(r) => r,
-            Err(err) => return map_query_hresult(err.code()),
-        };
+            // SAFETY: `rule` is a valid `INetFwRule` COM interface.
+            let enabled = unsafe { rule.Enabled() }.map_err(|err| {
+                LauncherError::new(ErrorCode::Win32ApiError, "Failed to read rule Enabled")
+                    .with_detail(err.to_string())
+            })?;
+            // SAFETY: `rule` is a valid `INetFwRule` COM interface.
+            let action = unsafe { rule.Action() }.map_err(|err| {
+                LauncherError::new(ErrorCode::Win32ApiError, "Failed to read rule Action")
+                    .with_detail(err.to_string())
+            })?;
+            // SAFETY: `rule` is a valid `INetFwRule` COM interface.
+            let direction = unsafe { rule.Direction() }.map_err(|err| {
+                LauncherError::new(ErrorCode::Win32ApiError, "Failed to read rule Direction")
+                    .with_detail(err.to_string())
+            })?;
 
-        // SAFETY: `rule` is a valid `INetFwRule` COM interface.
-        let enabled = unsafe { rule.Enabled() }.map_err(|err| {
-            LauncherError::new(ErrorCode::Win32ApiError, "Failed to read rule Enabled")
-                .with_detail(err.to_string())
-        })?;
-        // SAFETY: `rule` is a valid `INetFwRule` COM interface.
-        let action = unsafe { rule.Action() }.map_err(|err| {
-            LauncherError::new(ErrorCode::Win32ApiError, "Failed to read rule Action")
-                .with_detail(err.to_string())
-        })?;
-        // SAFETY: `rule` is a valid `INetFwRule` COM interface.
-        let direction = unsafe { rule.Direction() }.map_err(|err| {
-            LauncherError::new(ErrorCode::Win32ApiError, "Failed to read rule Direction")
-                .with_detail(err.to_string())
-        })?;
-
-        if enabled == VARIANT_TRUE
-            && action == NET_FW_ACTION_BLOCK
-            && direction == NET_FW_RULE_DIR_OUT
-        {
-            Ok(FirewallStatus {
-                state: FirewallState::Enabled,
-                rules_found: vec![FIREWALL_RULE_NAME.to_string()],
-            })
-        } else {
-            Ok(FirewallStatus {
-                state: FirewallState::Disabled,
-                rules_found: Vec::new(),
-            })
-        }
+            if enabled == VARIANT_TRUE
+                && action == NET_FW_ACTION_BLOCK
+                && direction == NET_FW_RULE_DIR_OUT
+            {
+                Ok(FirewallStatus {
+                    state: FirewallState::Enabled,
+                    rules_found: vec![FIREWALL_RULE_NAME.to_string()],
+                })
+            } else {
+                Ok(FirewallStatus {
+                    state: FirewallState::Disabled,
+                    rules_found: Vec::new(),
+                })
+            }
+        })
     })
+    .await
 }
 
 fn apply_via_com_moniker(hwnd: HWND, exe_str: Option<&str>) -> Result<(), windows::core::Error> {
@@ -293,9 +296,8 @@ fn apply_via_netsh_fallback(hwnd: HWND, exe_str: Option<&str>) -> Result<(), Lau
 }
 
 #[tauri::command]
-pub fn apply_firewall_rules(
+pub async fn apply_firewall_rules(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
     enable: bool,
 ) -> Result<FirewallStatus, LauncherError> {
     let raw_hwnd: isize = app
@@ -303,7 +305,11 @@ pub fn apply_firewall_rules(
         .and_then(|w| w.hwnd().ok())
         .map(|h| h.0 as isize)
         .unwrap_or(0);
-    apply_firewall_rules_with(raw_hwnd, &state, enable)
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        apply_firewall_rules_with(raw_hwnd, &state, enable)
+    })
+    .await
 }
 
 pub(crate) fn apply_firewall_rules_with(

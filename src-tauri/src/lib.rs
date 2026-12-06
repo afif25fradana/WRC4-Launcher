@@ -12,6 +12,8 @@ pub mod win32_raii;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::RwLock;
 
+use tauri::Manager;
+
 use crate::dto::{ConfigSaveResult, EnvironmentStatus, Wrc4Config};
 use crate::error::{ErrorCode, LauncherError};
 
@@ -271,6 +273,19 @@ where
     Ok(config_path)
 }
 
+pub(crate) async fn run_blocking<F, T>(f: F) -> Result<T, LauncherError>
+where
+    F: FnOnce() -> Result<T, LauncherError> + Send + 'static,
+    T: Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|err| {
+            LauncherError::new(ErrorCode::Win32ApiError, "Background task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
 fn live_environment_probe() -> Result<game_detect::EnvironmentProbe, LauncherError> {
     Ok(game_detect::EnvironmentProbe {
         steam_root: game_detect::read_steam_root_from_registry(),
@@ -281,30 +296,36 @@ fn live_environment_probe() -> Result<game_detect::EnvironmentProbe, LauncherErr
 }
 
 #[tauri::command]
-fn detect_environment(
-    state: tauri::State<'_, AppState>,
-) -> Result<EnvironmentStatus, LauncherError> {
-    let probe = live_environment_probe()?;
-    let status = game_detect::detect_environment_with(&probe)?;
-    state.pin_paths(
-        status.game_dir.as_deref().map(PathBuf::from),
-        Some(PathBuf::from(&status.config_path)),
-    )?;
-    Ok(status)
+async fn detect_environment(app: tauri::AppHandle) -> Result<EnvironmentStatus, LauncherError> {
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        let probe = live_environment_probe()?;
+        let status = game_detect::detect_environment_with(&probe)?;
+        state.pin_paths(
+            status.game_dir.as_deref().map(PathBuf::from),
+            Some(PathBuf::from(&status.config_path)),
+        )?;
+        Ok(status)
+    })
+    .await
 }
 
 #[tauri::command]
-fn set_manual_game_dir(
+async fn set_manual_game_dir(
     path: String,
-    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<EnvironmentStatus, LauncherError> {
-    let probe = live_environment_probe()?;
-    let status = game_detect::set_manual_game_dir_with(&path, &probe)?;
-    state.pin_paths(
-        status.game_dir.as_deref().map(PathBuf::from),
-        Some(PathBuf::from(&status.config_path)),
-    )?;
-    Ok(status)
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        let probe = live_environment_probe()?;
+        let status = game_detect::set_manual_game_dir_with(&path, &probe)?;
+        state.pin_paths(
+            status.game_dir.as_deref().map(PathBuf::from),
+            Some(PathBuf::from(&status.config_path)),
+        )?;
+        Ok(status)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -519,5 +540,37 @@ mod tests {
         })
         .expect("reuse pinned path");
         assert_eq!(resolved2, fallback);
+    }
+
+    #[test]
+    fn run_blocking_preserves_ok_err_and_maps_panic_to_win32_api_error() {
+        let ok = tauri::async_runtime::block_on(run_blocking(|| Ok(42))).expect("ok result");
+        assert_eq!(ok, 42);
+
+        let propagated =
+            tauri::async_runtime::block_on(run_blocking(|| -> Result<(), LauncherError> {
+                Err(LauncherError::new(ErrorCode::GameNotFound, "missing game")
+                    .with_detail("custom"))
+            }))
+            .expect_err("inner LauncherError must propagate");
+        assert_eq!(propagated.code, ErrorCode::GameNotFound);
+        assert_eq!(propagated.message, "missing game");
+        assert_eq!(propagated.detail.as_deref(), Some("custom"));
+
+        let panicked =
+            tauri::async_runtime::block_on(run_blocking(|| -> Result<(), LauncherError> {
+                panic!("worker exploded")
+            }))
+            .expect_err("panic must map to LauncherError");
+        assert_eq!(panicked.code, ErrorCode::Win32ApiError);
+        assert_eq!(panicked.message, "Background task failed");
+        assert!(
+            panicked
+                .detail
+                .as_deref()
+                .is_some_and(|detail| detail.contains("worker exploded")),
+            "unexpected panic detail: {:?}",
+            panicked.detail
+        );
     }
 }
