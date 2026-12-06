@@ -903,6 +903,7 @@ form > .panel-section + .panel-section {
 
 .btn-launch:focus-visible,
 .btn-launch:hover:focus-visible {
+  outline: none;
   box-shadow: inset 0 0 0 2px var(--focus-ring), inset 0 0 0 4px var(--accent-ink);
 }
 
@@ -1500,5 +1501,45 @@ form > .panel-section + .panel-section {
 
   .staging-table-container {
     max-height: 420px;
+  }
+}
+
+@media (forced-colors: active) {
+  .btn-launch {
+    clip-path: none;
+    border: 2px solid ButtonText;
+    border-radius: var(--radius-sm);
+  }
+
+  .btn-launch:disabled {
+    border-color: GrayText;
+  }
+
+  .btn-launch:focus-visible,
+  .btn-launch:hover:focus-visible {
+    box-shadow: none;
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .badge {
+    clip-path: none;
+    border: 1px solid CanvasText;
+  }
+
+  .badge::before {
+    display: none;
+  }
+
+  .nav-item[aria-current="page"] {
+    border-color: Highlight;
+  }
+
+  .nav-item[aria-current="page"]::before {
+    background-color: Highlight;
+  }
+
+  .pill-btn.is-active {
+    border-color: Highlight;
   }
 }

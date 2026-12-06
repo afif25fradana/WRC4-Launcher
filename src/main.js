@@ -33,7 +33,7 @@ const DEFAULT_DXVK_SETTINGS = Object.freeze({
 });
 
 function cloneData(value) {
-  return JSON.parse(JSON.stringify(value));
+  return structuredClone(value);
 }
 
 function normalizeError(err) {
@@ -182,6 +182,7 @@ const state = {
   busy: {
     init: false,
     dirPick: false,
+    filePicker: false,
     configSave: false,
     dxvkInstall: false,
     dxvkConfSave: false,
@@ -349,6 +350,84 @@ function buildBannerElement(notice) {
   return banner;
 }
 
+function hasAnyBusyOperation() {
+  const b = state.busy;
+  return (
+    b.init ||
+    b.dirPick ||
+    b.filePicker ||
+    b.configSave ||
+    b.dxvkInstall ||
+    b.dxvkConfSave ||
+    b.dgVoodooImport ||
+    b.wrapperRemove ||
+    b.firewall ||
+    b.launch ||
+    b.stagingTarget !== null
+  );
+}
+
+function revealNoticeSlot(slotEl) {
+  if (!slotEl || slotEl.closest("[hidden]") || typeof slotEl.scrollIntoView !== "function") {
+    return;
+  }
+  const reduced =
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  slotEl.scrollIntoView({ behavior: reduced ? "instant" : "smooth", block: "nearest" });
+}
+
+function isElementFocusable(el) {
+  return Boolean(
+    el &&
+      el.isConnected &&
+      !el.disabled &&
+      !el.hidden &&
+      !el.closest("[hidden]")
+  );
+}
+
+function restoreFocusIfLost(triggerEl) {
+  const active = document.activeElement;
+  if (
+    active === document.body ||
+    active === dom.viewTitle ||
+    !active ||
+    !active.isConnected
+  ) {
+    if (isElementFocusable(triggerEl)) {
+      triggerEl.focus();
+    } else if (dom.viewTitle) {
+      dom.viewTitle.focus();
+    }
+  }
+}
+
+function formatConflictCurrentWrapper(activeWrapper) {
+  if (!activeWrapper || activeWrapper === "None") {
+    return "Existing d3d9.dll (unprobed or added externally)";
+  }
+  return formatActiveWrapper(activeWrapper);
+}
+
+function setGraphicsErrorNotice(err, fallbackTitle) {
+  if (err.code === "GAME_RUNNING") {
+    state.notices.graphics = {
+      tone: "warn",
+      title: "WRC 4 is running",
+      text: "Close WRC 4 before modifying d3d9.dll or wrapper settings.",
+      detail: err.detail,
+    };
+    return;
+  }
+  state.notices.graphics = {
+    tone: "err",
+    title: fallbackTitle + " (" + err.code + ")",
+    text: err.message,
+    detail: err.detail,
+  };
+}
+
 function renderNoticeSlot(slotEl, notice) {
   if (!notice) {
     slotEl.replaceChildren();
@@ -405,7 +484,12 @@ function isTrackTarget(relativePath) {
 function openConfirmDialog(options) {
   return new Promise((resolve) => {
     const dialog = dom.confirmDialog;
-    const lastFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const returnFocusTo =
+      options.returnFocusTo !== undefined
+        ? options.returnFocusTo
+        : document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
     let settled = false;
     let backdropPointerDown = false;
 
@@ -429,18 +513,9 @@ function openConfirmDialog(options) {
         dialog.close();
       }
       resolve(result);
-      // Wait one frame so async callers' finally blocks re-enable the trigger button before restoring focus.
-      requestAnimationFrame(() => {
-        if (
-          lastFocused &&
-          lastFocused.isConnected &&
-          !lastFocused.disabled &&
-          !lastFocused.hidden &&
-          !lastFocused.closest("[hidden]")
-        ) {
-          lastFocused.focus();
-        }
-      });
+      if (!result && isElementFocusable(returnFocusTo)) {
+        returnFocusTo.focus();
+      }
     }
 
     function onCancel(event) {
@@ -477,7 +552,7 @@ function openConfirmDialog(options) {
   });
 }
 
-function switchView(viewName) {
+function switchView(viewName, options) {
   if (!VIEW_TITLES[viewName]) {
     return;
   }
@@ -496,6 +571,16 @@ function switchView(viewName) {
   for (const panel of dom.viewPanels) {
     panel.hidden = panel.dataset.view !== viewName;
   }
+
+  const activeEl = document.activeElement;
+  if (
+    (options && options.focusView) ||
+    !activeEl ||
+    activeEl === document.body ||
+    activeEl.closest("[hidden]")
+  ) {
+    dom.viewTitle.focus();
+  }
 }
 
 function renderAll() {
@@ -505,7 +590,7 @@ function renderAll() {
   renderConfigView();
   renderGraphicsView();
   renderStagingView();
-  dom.btnRefreshAll.disabled = state.busy.init;
+  dom.btnRefreshAll.disabled = hasAnyBusyOperation();
 }
 
 function renderGlobalBanner() {
@@ -520,7 +605,7 @@ function renderGlobalBanner() {
       title: "WRC 4 installation folder not pinned",
       text: "Auto-detection did not find WRC 4 via Steam. Select your WRC 4 folder (containing WRC4.exe and MIXFILES.LST) to enable Graphics, Firewall blocking, Mod Staging, and launching.",
       actionLabel: state.busy.dirPick ? "Selecting..." : "Browse folder...",
-      actionDisabled: state.busy.dirPick,
+      actionDisabled: hasAnyBusyOperation(),
       onAction: handleBrowseGameDir,
     });
     return;
@@ -568,7 +653,8 @@ function renderRailFooter() {
         : "rail-meta-value";
   }
 
-  dom.btnLaunchWrc4.disabled = !hasGameDir || state.busy.launch || state.busy.init;
+  const anyBusy = hasAnyBusyOperation();
+  dom.btnLaunchWrc4.disabled = !hasGameDir || anyBusy;
   setButtonText(dom.btnLaunchWrc4, state.busy.launch ? "Launching..." : "Launch WRC 4");
 
   const slot = dom.launchFeedbackSlot;
@@ -582,7 +668,7 @@ function renderRailFooter() {
     if (state.notices.launch.code === "STEAM_NOT_RUNNING") {
       const retryBtn = el("button", "btn btn-secondary", "Retry Launch");
       retryBtn.type = "button";
-      retryBtn.disabled = !hasGameDir || state.busy.launch;
+      retryBtn.disabled = !hasGameDir || anyBusy;
       retryBtn.addEventListener("click", handleLaunchWrc4);
       children.push(retryBtn);
     }
@@ -629,7 +715,7 @@ function renderPreflight() {
   const hasGameDir = Boolean(env && env.gameDir);
   const envFailed = isEnvFailed();
 
-  dom.btnBrowseGameDir.disabled = state.busy.dirPick || state.busy.init;
+  dom.btnBrowseGameDir.disabled = hasAnyBusyOperation();
 
   if (!env) {
     if (envFailed) {
@@ -684,10 +770,13 @@ function renderReadinessTable(hasGameDir) {
       " Hz" +
       (state.env && state.env.configIsReadOnly ? " (Read-Only)" : " (Writable)");
     cfgTone = state.env && state.env.configIsReadOnly ? "warn" : "ok";
-  } else if (state.errors.config || (state.notices.config && state.notices.config.tone === "err")) {
-    cfgText = "Parse error";
+  } else if (state.errors.config) {
+    cfgText =
+      state.errors.config.code === "CONFIG_PARSE_FAILED"
+        ? "Parse error"
+        : "Unavailable (read failed)";
     cfgTone = "err";
-  } else if (!state.busy.init) {
+  } else if (!state.busy.init && !state.busy.dirPick) {
     cfgText = "Unavailable";
     cfgTone = "warn";
   }
@@ -822,11 +911,12 @@ function renderReadinessTable(hasGameDir) {
     const actionTd = document.createElement("td");
     const btn = el("button", "btn btn-secondary", row.btnText);
     btn.type = "button";
+    btn.setAttribute("aria-label", row.btnText + " " + row.label);
     btn.addEventListener("click", () => {
       if (typeof row.onClickOverride === "function") {
         row.onClickOverride();
       } else {
-        switchView(row.targetView);
+        switchView(row.targetView, { focusView: true });
       }
     });
     actionTd.appendChild(btn);
@@ -869,7 +959,7 @@ function renderFirewallSection(hasGameDir) {
     dom.firewallRulesDetail.hidden = true;
   }
 
-  const busy = state.busy.firewall || state.busy.init;
+  const busy = hasAnyBusyOperation();
   dom.btnFirewallEnable.disabled = !hasGameDir || busy;
   dom.btnFirewallDisable.disabled = busy;
 
@@ -1036,9 +1126,10 @@ function renderConfigView() {
     dom.configCloudWarning.replaceChildren();
   }
 
-  dom.btnSaveConfig.disabled = state.busy.configSave || state.busy.init;
+  const anyBusy = hasAnyBusyOperation();
+  dom.btnSaveConfig.disabled = anyBusy;
   setButtonText(dom.btnSaveConfig, state.busy.configSave ? "Saving Config.ini..." : "Save Config.ini");
-  dom.btnResetConfig.disabled = state.busy.configSave || state.busy.init;
+  dom.btnResetConfig.disabled = anyBusy;
 }
 
 function syncDxvkFormFromDraft() {
@@ -1154,13 +1245,7 @@ function renderGraphicsView() {
   dom.dgVoodooConfPath.textContent = state.dgVoodooConfPath || "None";
   dom.btnClearDgVoodooConf.hidden = !state.dgVoodooConfPath;
 
-  const busyAnyGfx =
-    !hasGameDir ||
-    state.busy.init ||
-    state.busy.dxvkInstall ||
-    state.busy.dxvkConfSave ||
-    state.busy.dgVoodooImport ||
-    state.busy.wrapperRemove;
+  const busyAnyGfx = !hasGameDir || hasAnyBusyOperation();
 
   dom.btnRemoveWrapper.disabled = busyAnyGfx;
   setButtonText(dom.btnRemoveWrapper, state.busy.wrapperRemove ? "Removing..." : "Remove wrapper");
@@ -1282,7 +1367,7 @@ function renderStagingView(focusTarget) {
   }
 
   dom.stagingEmptyState.hidden = true;
-  const isBusyRowLock = state.busy.stagingTarget !== null || state.busy.init;
+  const isBusyRowLock = hasAnyBusyOperation();
 
   let pendingFocusNode = null;
   const rowNodes = filteredTargets.map((targetPath) => {
@@ -1333,11 +1418,13 @@ function renderStagingView(focusTarget) {
       const confirmBtn = el("button", "btn btn-danger", isRowWorking ? "Restoring..." : "Confirm restore");
       confirmBtn.type = "button";
       confirmBtn.disabled = isBusyRowLock;
+      confirmBtn.setAttribute("aria-label", "Confirm restore vanilla " + targetPath);
       confirmBtn.addEventListener("click", () => handleRestoreVanilla(targetPath));
 
       const cancelBtn = el("button", "btn btn-secondary", "Cancel");
       cancelBtn.type = "button";
       cancelBtn.disabled = isBusyRowLock;
+      cancelBtn.setAttribute("aria-label", "Cancel restore for " + targetPath);
       cancelBtn.addEventListener("click", () => {
         state.pendingRestoreTarget = null;
         renderStagingView({ path: targetPath, role: "restore" });
@@ -1353,6 +1440,7 @@ function renderStagingView(focusTarget) {
       const stageBtn = el("button", "btn btn-secondary", isRowWorking ? "Working..." : "Stage mod...");
       stageBtn.type = "button";
       stageBtn.disabled = isBusyRowLock;
+      stageBtn.setAttribute("aria-label", "Stage mod for " + targetPath);
       stageBtn.addEventListener("click", () => handleStageModFile(targetPath));
       actionGroup.appendChild(stageBtn);
 
@@ -1364,6 +1452,7 @@ function renderStagingView(focusTarget) {
         const restoreBtn = el("button", "btn btn-secondary", "Restore vanilla");
         restoreBtn.type = "button";
         restoreBtn.disabled = isBusyRowLock;
+        restoreBtn.setAttribute("aria-label", "Restore vanilla " + targetPath);
         restoreBtn.addEventListener("click", () => {
           state.pendingRestoreTarget = targetPath;
           renderStagingView({ path: targetPath, role: "cancel" });
@@ -1391,11 +1480,15 @@ function applyGraphicsProbeResult(gfxStatus) {
   state.graphics = gfxStatus;
   if (gfxStatus.dxvkConfig) {
     state.dxvkDraft = cloneData(gfxStatus.dxvkConfig);
+  } else {
+    state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
   }
   if (isDxvkWrapper(gfxStatus.activeWrapper)) {
     state.selectedDxvkVersion = gfxStatus.activeWrapper.Dxvk.version;
   } else if (gfxStatus.recommendedDxvk === "V3_2" || gfxStatus.recommendedDxvk === "V2_7_1") {
     state.selectedDxvkVersion = gfxStatus.recommendedDxvk;
+  } else {
+    state.selectedDxvkVersion = "V2_7_1";
   }
   syncDxvkFormFromDraft();
 }
@@ -1416,7 +1509,7 @@ function applyCpuTopologyResult(cpu) {
 }
 
 async function initializeApp() {
-  if (state.busy.init) {
+  if (hasAnyBusyOperation()) {
     return;
   }
   state.busy.init = true;
@@ -1426,6 +1519,8 @@ async function initializeApp() {
   state.configReadOnlyDraft = false;
   state.lastConfigSave = null;
   state.graphics = null;
+  state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
+  state.selectedDxvkVersion = "V2_7_1";
   state.firewall = null;
   state.cpu = null;
   state.cpuError = null;
@@ -1447,6 +1542,7 @@ async function initializeApp() {
   state.notices.launch = null;
   state.notices.staging = null;
   syncConfigFormFromDraft();
+  syncDxvkFormFromDraft();
   renderAll();
 
   try {
@@ -1546,6 +1642,9 @@ async function initializeApp() {
     } else if (gfxRes.status === "rejected") {
       const err = normalizeError(gfxRes.reason);
       state.graphics = null;
+      state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
+      state.selectedDxvkVersion = "V2_7_1";
+      syncDxvkFormFromDraft();
       state.errors.graphics = err;
       state.notices.graphics = {
         tone: "err",
@@ -1577,7 +1676,7 @@ async function initializeApp() {
 }
 
 async function handleBrowseGameDir() {
-  if (state.busy.dirPick) {
+  if (hasAnyBusyOperation()) {
     return;
   }
   state.busy.dirPick = true;
@@ -1594,10 +1693,20 @@ async function handleBrowseGameDir() {
       return;
     }
 
+    const needsConfigAndCpuRecovery =
+      !state.env ||
+      isEnvFailed() ||
+      !state.cpu ||
+      (!state.config && !state.errors.config);
+
     state.env = await api.setManualGameDir(selected);
     state.graphics = null;
+    state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
+    state.selectedDxvkVersion = "V2_7_1";
+    syncDxvkFormFromDraft();
     state.firewall = null;
     state.staging = null;
+    state.launchResult = null;
     state.errors.env = null;
     state.errors.graphics = null;
     state.errors.firewall = null;
@@ -1615,11 +1724,63 @@ async function handleBrowseGameDir() {
     state.notices.staging = null;
     state.notices.launch = null;
 
-    const [gfxRes, fwRes, stgRes] = await Promise.allSettled([
+    if (needsConfigAndCpuRecovery) {
+      state.errors.config = null;
+      state.notices.config = null;
+      state.cpuError = null;
+      state.configReadOnlyDraft = Boolean(state.env.configIsReadOnly);
+    }
+
+    const [gfxRes, fwRes, stgRes, cfgRes, cpuRes] = await Promise.allSettled([
       api.probeGraphicsStatus(),
       api.queryFirewallStatus(),
       api.getStagingStatus(),
+      needsConfigAndCpuRecovery ? api.readConfigIni() : Promise.resolve(null),
+      needsConfigAndCpuRecovery ? api.probeCpuTopology() : Promise.resolve(null),
     ]);
+
+    if (needsConfigAndCpuRecovery) {
+      if (cfgRes.status === "fulfilled" && cfgRes.value) {
+        state.config = cfgRes.value;
+        state.configDraft = cloneData(cfgRes.value);
+        state.errors.config = null;
+        state.notices.config = null;
+      } else if (cfgRes.status === "rejected") {
+        const err = normalizeError(cfgRes.reason);
+        if (err.code === "CONFIG_NOT_FOUND") {
+          state.config = null;
+          state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+          state.errors.config = null;
+          state.notices.config = {
+            tone: "info",
+            title: "Config.ini not found",
+            text: "Default settings (800x600 at 60 Hz) are loaded. Saving will create Config.ini and an immutable Config.ini.bak baseline.",
+            detail: err.detail,
+          };
+        } else {
+          state.config = null;
+          state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+          state.errors.config = err;
+          state.notices.config = {
+            tone: "err",
+            title: "Could not read Config.ini (" + err.code + ")",
+            text: err.message,
+            detail: err.detail,
+          };
+        }
+      }
+      syncConfigFormFromDraft();
+
+      if (cpuRes.status === "fulfilled" && cpuRes.value) {
+        state.cpuError = null;
+        applyCpuTopologyResult(cpuRes.value);
+      } else if (cpuRes.status === "rejected") {
+        const err = normalizeError(cpuRes.reason);
+        state.cpu = null;
+        state.cpuError = err;
+        state.affinityMode = "Default";
+      }
+    }
 
     if (gfxRes.status === "fulfilled") {
       applyGraphicsProbeResult(gfxRes.value);
@@ -1627,6 +1788,9 @@ async function handleBrowseGameDir() {
     } else {
       const err = normalizeError(gfxRes.reason);
       state.graphics = null;
+      state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
+      state.selectedDxvkVersion = "V2_7_1";
+      syncDxvkFormFromDraft();
       state.errors.graphics = err;
       state.notices.graphics = {
         tone: "err",
@@ -1763,7 +1927,7 @@ function readAndValidateConfigDraft() {
 
 async function handleSaveConfig(event) {
   event.preventDefault();
-  if (state.busy.configSave) {
+  if (hasAnyBusyOperation()) {
     return;
   }
 
@@ -1776,17 +1940,19 @@ async function handleSaveConfig(event) {
       detail: null,
     };
     renderConfigView();
+    revealNoticeSlot(dom.configNoticeSlot);
     return;
   }
 
   state.configDraft = cloneData(validation.config);
   state.busy.configSave = true;
-  renderConfigView();
+  renderAll();
 
   try {
     const result = await api.writeConfigIni(state.configDraft, state.configReadOnlyDraft);
     state.config = cloneData(state.configDraft);
     state.lastConfigSave = result;
+    state.errors.config = null;
     if (state.env) {
       state.env.configExists = true;
       state.env.configIsReadOnly = result.isReadOnly;
@@ -1814,6 +1980,7 @@ async function handleSaveConfig(event) {
       text: err.message,
       detail: err.detail,
     };
+    revealNoticeSlot(dom.configNoticeSlot);
   } finally {
     state.busy.configSave = false;
     renderAll();
@@ -1875,7 +2042,7 @@ function readAndValidateDxvkSettings() {
 }
 
 async function handleInstallDxvk() {
-  if (state.busy.dxvkInstall || !state.env || !state.env.gameDir) {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
     return;
   }
 
@@ -1888,16 +2055,18 @@ async function handleInstallDxvk() {
       detail: null,
     };
     renderGraphicsView();
+    revealNoticeSlot(dom.graphicsNoticeSlot);
     return;
   }
 
+  const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   state.dxvkDraft = cloneData(validation.settings);
   const version = state.selectedDxvkVersion;
   const incomingLabel = version === "V3_2" ? "DXVK v3.2" : "DXVK v2.7.1";
 
   state.busy.dxvkInstall = true;
   state.notices.graphics = null;
-  renderGraphicsView();
+  renderAll();
 
   try {
     let status;
@@ -1908,7 +2077,7 @@ async function handleInstallDxvk() {
       if (err.code !== "WRAPPER_CONFLICT") {
         throw err;
       }
-      const currentLabel = formatActiveWrapper(state.graphics && state.graphics.activeWrapper);
+      const currentLabel = formatConflictCurrentWrapper(state.graphics && state.graphics.activeWrapper);
       const confirmed = await openConfirmDialog({
         title: "Replace existing d3d9.dll?",
         description:
@@ -1920,6 +2089,7 @@ async function handleInstallDxvk() {
         confirmLabel: "Replace existing d3d9.dll",
         cancelLabel: "Keep current",
         danger: true,
+        returnFocusTo: triggerEl,
       });
       if (!confirmed) {
         state.notices.graphics = {
@@ -1934,6 +2104,7 @@ async function handleInstallDxvk() {
     }
 
     applyGraphicsProbeResult(status);
+    state.errors.graphics = null;
     state.notices.graphics = {
       tone: "ok",
       title: incomingLabel + " installed",
@@ -1941,21 +2112,17 @@ async function handleInstallDxvk() {
       detail: null,
     };
   } catch (rawErr) {
-    const err = normalizeError(rawErr);
-    state.notices.graphics = {
-      tone: "err",
-      title: "DXVK installation failed (" + err.code + ")",
-      text: err.message,
-      detail: err.detail,
-    };
+    setGraphicsErrorNotice(normalizeError(rawErr), "DXVK installation failed");
+    revealNoticeSlot(dom.graphicsNoticeSlot);
   } finally {
     state.busy.dxvkInstall = false;
     renderAll();
+    restoreFocusIfLost(triggerEl);
   }
 }
 
 async function handleSaveDxvkConf() {
-  if (state.busy.dxvkConfSave || !state.env || !state.env.gameDir) {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
     return;
   }
 
@@ -1968,12 +2135,13 @@ async function handleSaveDxvkConf() {
       detail: null,
     };
     renderGraphicsView();
+    revealNoticeSlot(dom.graphicsNoticeSlot);
     return;
   }
 
   state.dxvkDraft = cloneData(validation.settings);
   state.busy.dxvkConfSave = true;
-  renderGraphicsView();
+  renderAll();
 
   try {
     await api.saveDxvkConfig(state.dxvkDraft);
@@ -1987,20 +2155,20 @@ async function handleSaveDxvkConf() {
       detail: null,
     };
   } catch (rawErr) {
-    const err = normalizeError(rawErr);
-    state.notices.graphics = {
-      tone: "err",
-      title: "Could not save dxvk.conf (" + err.code + ")",
-      text: err.message,
-      detail: err.detail,
-    };
+    setGraphicsErrorNotice(normalizeError(rawErr), "Could not save dxvk.conf");
+    revealNoticeSlot(dom.graphicsNoticeSlot);
   } finally {
     state.busy.dxvkConfSave = false;
-    renderGraphicsView();
+    renderAll();
   }
 }
 
 async function handlePickDgVoodooDll() {
+  if (hasAnyBusyOperation()) {
+    return;
+  }
+  state.busy.filePicker = true;
+  renderAll();
   try {
     const picked = await api.openDialog({
       title: "Select 32-bit dgVoodoo2 d3d9.dll",
@@ -2012,7 +2180,6 @@ async function handlePickDgVoodooDll() {
       return;
     }
     state.dgVoodooDllPath = picked;
-    renderGraphicsView();
   } catch (rawErr) {
     const err = normalizeError(rawErr);
     state.notices.graphics = {
@@ -2021,11 +2188,19 @@ async function handlePickDgVoodooDll() {
       text: err.message,
       detail: err.detail,
     };
-    renderGraphicsView();
+    revealNoticeSlot(dom.graphicsNoticeSlot);
+  } finally {
+    state.busy.filePicker = false;
+    renderAll();
   }
 }
 
 async function handlePickDgVoodooConf() {
+  if (hasAnyBusyOperation()) {
+    return;
+  }
+  state.busy.filePicker = true;
+  renderAll();
   try {
     const picked = await api.openDialog({
       title: "Select optional dgVoodoo.conf",
@@ -2037,7 +2212,6 @@ async function handlePickDgVoodooConf() {
       return;
     }
     state.dgVoodooConfPath = picked;
-    renderGraphicsView();
   } catch (rawErr) {
     const err = normalizeError(rawErr);
     state.notices.graphics = {
@@ -2046,12 +2220,15 @@ async function handlePickDgVoodooConf() {
       text: err.message,
       detail: err.detail,
     };
-    renderGraphicsView();
+    revealNoticeSlot(dom.graphicsNoticeSlot);
+  } finally {
+    state.busy.filePicker = false;
+    renderAll();
   }
 }
 
 async function handleImportDgVoodoo2() {
-  if (state.busy.dgVoodooImport || !state.env || !state.env.gameDir) {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
     return;
   }
   if (!state.dgVoodooDllPath) {
@@ -2062,12 +2239,14 @@ async function handleImportDgVoodoo2() {
       detail: null,
     };
     renderGraphicsView();
+    revealNoticeSlot(dom.graphicsNoticeSlot);
     return;
   }
 
+  const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   state.busy.dgVoodooImport = true;
   state.notices.graphics = null;
-  renderGraphicsView();
+  renderAll();
 
   try {
     let status;
@@ -2082,7 +2261,7 @@ async function handleImportDgVoodoo2() {
       if (err.code !== "WRAPPER_CONFLICT") {
         throw err;
       }
-      const currentLabel = formatActiveWrapper(state.graphics && state.graphics.activeWrapper);
+      const currentLabel = formatConflictCurrentWrapper(state.graphics && state.graphics.activeWrapper);
       const confirmed = await openConfirmDialog({
         title: "Replace existing d3d9.dll?",
         description:
@@ -2092,6 +2271,7 @@ async function handleImportDgVoodoo2() {
         confirmLabel: "Replace existing d3d9.dll",
         cancelLabel: "Keep current",
         danger: true,
+        returnFocusTo: triggerEl,
       });
       if (!confirmed) {
         state.notices.graphics = {
@@ -2110,6 +2290,7 @@ async function handleImportDgVoodoo2() {
     }
 
     applyGraphicsProbeResult(status);
+    state.errors.graphics = null;
     state.notices.graphics = {
       tone: "ok",
       title: "dgVoodoo2 imported",
@@ -2118,28 +2299,35 @@ async function handleImportDgVoodoo2() {
     };
   } catch (rawErr) {
     const err = normalizeError(rawErr);
-    const isArchError = /32-bit|x86|64-bit|i386|machine/i.test(err.message + " " + (err.detail || ""));
-    state.notices.graphics = {
-      tone: "err",
-      title: "dgVoodoo2 import failed (" + err.code + ")",
-      text: isArchError
-        ? "Select the 32-bit (x86) d3d9.dll from dgVoodoo2; 64-bit DLLs are incompatible with WRC 4."
-        : err.message,
-      detail: err.detail || (isArchError ? err.message : null),
-    };
+    if (err.code === "GAME_RUNNING") {
+      setGraphicsErrorNotice(err, "dgVoodoo2 import failed");
+    } else {
+      const isArchError = /32-bit|x86|64-bit|i386|machine/i.test(err.message + " " + (err.detail || ""));
+      state.notices.graphics = {
+        tone: "err",
+        title: "dgVoodoo2 import failed (" + err.code + ")",
+        text: isArchError
+          ? "Select the 32-bit (x86) d3d9.dll from dgVoodoo2; 64-bit DLLs are incompatible with WRC 4."
+          : err.message,
+        detail: err.detail || (isArchError ? err.message : null),
+      };
+    }
+    revealNoticeSlot(dom.graphicsNoticeSlot);
   } finally {
     state.busy.dgVoodooImport = false;
     renderAll();
+    restoreFocusIfLost(triggerEl);
   }
 }
 
 async function handleRemoveWrapper() {
-  if (state.busy.wrapperRemove || !state.graphics || state.graphics.activeWrapper === "None") {
+  if (hasAnyBusyOperation() || !state.graphics || state.graphics.activeWrapper === "None") {
     return;
   }
 
-  const isUnknown = state.graphics.activeWrapper === "UnknownExternalD3d9";
-  if (isUnknown) {
+  const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  let confirmUnknown = state.graphics.activeWrapper === "UnknownExternalD3d9";
+  if (confirmUnknown) {
     const confirmed = await openConfirmDialog({
       title: "Back up and remove unknown d3d9.dll?",
       description:
@@ -2147,6 +2335,7 @@ async function handleRemoveWrapper() {
       confirmLabel: "Back up and remove",
       cancelLabel: "Cancel",
       danger: true,
+      returnFocusTo: triggerEl,
     });
     if (!confirmed) {
       return;
@@ -2155,45 +2344,75 @@ async function handleRemoveWrapper() {
 
   state.busy.wrapperRemove = true;
   state.notices.graphics = null;
-  renderGraphicsView();
+  renderAll();
 
   try {
-    const status = await api.removeD3d9Wrapper(isUnknown);
+    let status;
+    try {
+      status = await api.removeD3d9Wrapper(confirmUnknown);
+    } catch (firstErr) {
+      const err = normalizeError(firstErr);
+      if (err.code !== "WRAPPER_CONFLICT" || confirmUnknown) {
+        throw err;
+      }
+      const currentLabel = formatConflictCurrentWrapper(state.graphics && state.graphics.activeWrapper);
+      const confirmed = await openConfirmDialog({
+        title: "Back up and remove modified d3d9.dll?",
+        description:
+          "Current wrapper: " +
+          currentLabel +
+          "\nThe d3d9.dll on disk changed since the last probe. Removing it will back up the file to _wrc4_launcher\\unknown_d3d9.dll.bak before deleting it.",
+        confirmLabel: "Back up and remove",
+        cancelLabel: "Cancel",
+        danger: true,
+        returnFocusTo: triggerEl,
+      });
+      if (!confirmed) {
+        state.notices.graphics = {
+          tone: "info",
+          title: "Wrapper removal cancelled",
+          text: "Existing d3d9.dll was kept unchanged.",
+          detail: null,
+        };
+        return;
+      }
+      confirmUnknown = true;
+      status = await api.removeD3d9Wrapper(true);
+    }
+
     applyGraphicsProbeResult(status);
+    state.errors.graphics = null;
     state.notices.graphics = {
       tone: "ok",
       title: "Wrapper removed",
-      text: isUnknown
+      text: confirmUnknown
         ? "Backed up unrecognized d3d9.dll to _wrc4_launcher\\unknown_d3d9.dll.bak and restored native Direct3D 9."
         : "Removed launcher-managed wrapper and restored native Direct3D 9.",
       detail: null,
     };
   } catch (rawErr) {
-    const err = normalizeError(rawErr);
-    state.notices.graphics = {
-      tone: "err",
-      title: "Could not remove wrapper (" + err.code + ")",
-      text: err.message,
-      detail: err.detail,
-    };
+    setGraphicsErrorNotice(normalizeError(rawErr), "Could not remove wrapper");
+    revealNoticeSlot(dom.graphicsNoticeSlot);
   } finally {
     state.busy.wrapperRemove = false;
     renderAll();
+    restoreFocusIfLost(triggerEl);
   }
 }
 
 async function handleFirewallToggle(enable) {
-  if (state.busy.firewall || (enable && (!state.env || !state.env.gameDir))) {
+  if (hasAnyBusyOperation() || (enable && (!state.env || !state.env.gameDir))) {
     return;
   }
 
   state.busy.firewall = true;
   state.busy.firewallAction = enable ? "enable" : "disable";
   state.notices.firewall = null;
-  renderPreflight();
+  renderAll();
 
   try {
     state.firewall = await api.applyFirewallRules(enable);
+    state.errors.firewall = null;
     state.notices.firewall = {
       tone: "ok",
       title: enable ? "Outbound firewall block enabled" : "Outbound firewall block removed",
@@ -2227,13 +2446,14 @@ async function handleFirewallToggle(enable) {
 }
 
 async function handleLaunchWrc4() {
-  if (state.busy.launch || !state.env || !state.env.gameDir) {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
     return;
   }
 
   state.busy.launch = true;
+  state.launchResult = null;
   state.notices.launch = null;
-  renderRailFooter();
+  renderAll();
 
   try {
     const result = await api.launchWrc4(state.affinityMode);
@@ -2266,6 +2486,7 @@ function handleStagingError(err, actionLabel) {
       text: "The game file does not match its expected vanilla checksum. Run Steam \"Verify integrity of game files\" for WRC 4 before staging mods.",
       detail: err.detail || err.message,
     };
+    revealNoticeSlot(dom.stagingNoticeSlot);
     return;
   }
   if (err.code === "STAGING_CONFLICT" && /WRC4\.exe/i.test(err.message)) {
@@ -2275,6 +2496,7 @@ function handleStagingError(err, actionLabel) {
       text: "Close WRC4.exe before staging or restoring .MIX files.",
       detail: err.detail || err.message,
     };
+    revealNoticeSlot(dom.stagingNoticeSlot);
     return;
   }
   state.notices.staging = {
@@ -2283,13 +2505,40 @@ function handleStagingError(err, actionLabel) {
     text: err.message,
     detail: err.detail,
   };
+  revealNoticeSlot(dom.stagingNoticeSlot);
+}
+
+function restoreStagingFocusIfLost(targetRelativePath) {
+  const active = document.activeElement;
+  if (
+    active === document.body ||
+    active === dom.viewTitle ||
+    !active ||
+    !active.isConnected
+  ) {
+    renderStagingView({ path: targetRelativePath, role: "stage" });
+    const afterActive = document.activeElement;
+    if (
+      afterActive === document.body ||
+      !afterActive ||
+      !afterActive.isConnected
+    ) {
+      if (isElementFocusable(dom.stagingSearch)) {
+        dom.stagingSearch.focus();
+      } else if (dom.viewTitle) {
+        dom.viewTitle.focus();
+      }
+    }
+  }
 }
 
 async function handleStageModFile(targetRelativePath) {
-  if (state.busy.stagingTarget !== null || !state.env || !state.env.gameDir) {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
     return;
   }
 
+  state.busy.filePicker = true;
+  renderAll();
   try {
     const picked = await api.openDialog({
       title: "Select modded .mix file for " + targetRelativePath,
@@ -2301,13 +2550,15 @@ async function handleStageModFile(targetRelativePath) {
       return;
     }
 
+    state.busy.filePicker = false;
     state.busy.stagingTarget = targetRelativePath;
     state.pendingRestoreTarget = null;
     state.notices.staging = null;
-    renderStagingView();
+    renderAll();
 
     const updated = await api.stageModFile(targetRelativePath, picked);
     state.staging = updated;
+    state.errors.staging = null;
     const entry = updated.entries.find((item) => item.relativePath === targetRelativePath);
     const modeNote = entry ? " (" + entry.deployMode + ")" : "";
     state.notices.staging = {
@@ -2319,26 +2570,26 @@ async function handleStageModFile(targetRelativePath) {
   } catch (rawErr) {
     handleStagingError(normalizeError(rawErr), "Staging mod");
   } finally {
+    state.busy.filePicker = false;
     state.busy.stagingTarget = null;
     renderAll();
-    if (document.activeElement === document.body) {
-      renderStagingView({ path: targetRelativePath, role: "stage" });
-    }
+    restoreStagingFocusIfLost(targetRelativePath);
   }
 }
 
 async function handleRestoreVanilla(targetRelativePath) {
-  if (state.busy.stagingTarget !== null || !state.env || !state.env.gameDir) {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
     return;
   }
 
   state.busy.stagingTarget = targetRelativePath;
   state.pendingRestoreTarget = null;
   state.notices.staging = null;
-  renderStagingView();
+  renderAll();
 
   try {
     state.staging = await api.restoreVanillaFile(targetRelativePath);
+    state.errors.staging = null;
     state.notices.staging = {
       tone: "ok",
       title: "Vanilla file restored",
@@ -2350,9 +2601,7 @@ async function handleRestoreVanilla(targetRelativePath) {
   } finally {
     state.busy.stagingTarget = null;
     renderAll();
-    if (document.activeElement === document.body) {
-      renderStagingView({ path: targetRelativePath, role: "stage" });
-    }
+    restoreStagingFocusIfLost(targetRelativePath);
   }
 }
 
