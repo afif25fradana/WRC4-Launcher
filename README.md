@@ -4,11 +4,13 @@ Windows pre-flight configurator, graphics wrapper manager, `.MIX` mod staging to
 
 A static HTML/CSS/JS + Rust desktop app built with Tauri 2 and Microsoft Edge WebView2. It runs `WRC4.exe` at standard user integrity (`asInvoker`) so Steamworks initializes, isolates elevated Windows Firewall changes, and protects `Config.ini` and vanilla `.MIX` archives from destructive edits.
 
-## Why It Exists and Scope
+![WRC 4 Launcher — 01 Pre-Flight](docs/images/01-preflight.png)
 
-Running *WRC 4* on Windows 10/11 systems comes with recurring setup hurdles: the game resetting `Config.ini` back to `800x600`, Direct3D 9 compatibility issues on modern GPUs, RakNet UDP connection attempts on launch, hybrid CPU scheduling quirks, and manual `.MIX` file swaps without clean backups.
+## Why I Built This
 
-This launcher handles those tasks for Windows 10/11 (`x86_64`) Steam installs:
+*WRC 4* was my first rally game and the one I played nonstop back when I was stuck on a super potato laptop, so yeah, I still have a bit of a soft spot for it. I built this purely for the love of the game. I was also just fed up with how ridiculously janky the stock launcher is, and with the modding community pretty quiet these days, I decided to build a proper one myself.
+
+Getting *WRC 4* to run properly on Windows 10/11 usually means fighting `Config.ini` resetting itself to `800x600`, Direct3D 9 quirks on modern GPUs, RakNet UDP connection attempts on startup, hybrid CPU scheduling issues, and manual `.MIX` file swaps with no proper backups. This launcher takes care of that for Windows 10/11 (`x86_64`) Steam installs:
 
 - **Included**: Steam library discovery, `Config.ini` editor with one-time backup and Read-Only protection, Vulkan probe + SHA-256-verified DXVK (`v3.2` / `v2.7.1`) or local 32-bit dgVoodoo2 import, UAC-isolated outbound Windows Firewall rule, hybrid CPU P-core affinity launch options, and allowlisted `.MIX` mod staging.
 - **Out of scope**: Non-Windows platforms, non-Steam or modified `.MIX` baselines outside Steam Build `206910`, and bypassing *WRC 4*'s built-in `ShowConfigurationDialog` (which still opens on launch in this release).
@@ -56,7 +58,18 @@ Output binaries are written to `target\release\wrc4-launcher.exe` and `target\re
 
 ## Usage Walkthrough
 
-The window opens with a persistent left navigation rail (`01` through `04`) and a bottom launch dock showing Steam status, active `d3d9.dll` wrapper status, and the **Launch WRC 4** button.
+The window opens with a persistent left navigation rail (`01` through `04`) and a launch dock at the bottom of the rail showing Steam status, active `d3d9.dll` wrapper status, and the **Launch WRC 4** button.
+
+<details>
+<summary>More screenshots: 02 Display &amp; Config, 03 Graphics, 04 Mod Staging</summary>
+
+![WRC 4 Launcher — 02 Display & Config](docs/images/02-display-config.png)
+
+![WRC 4 Launcher — 03 Graphics](docs/images/03-graphics.png)
+
+![WRC 4 Launcher — 04 Mod Staging](docs/images/04-mod-staging.png)
+
+</details>
 
 ### 01 Pre-Flight
 
@@ -92,7 +105,7 @@ Start Steam and sign in before clicking **Launch WRC 4**. The launcher checks fo
 
 ## Troubleshooting
 
-- **Steam Cloud overwrites `Config.ini`**: The launcher checks `<steam_root>\userdata\<account_id>\256330\remotecache.vdf` and `localconfig.vdf` and warns if Steam Cloud is active for WRC 4. Disable Steam Cloud for WRC 4 in Steam Properties if saved display settings revert on launch.
+- **Steam Cloud overwrites `Config.ini`**: The launcher checks `<steam_root>\userdata\<account_id>\256330\remotecache.vdf` and `<steam_root>\userdata\<account_id>\config\localconfig.vdf` and warns if Steam Cloud is active for WRC 4. Disable Steam Cloud for WRC 4 in Steam Properties if saved display settings revert on launch.
 - **`CANNOTSAVECONFIG` or Read-Only `Config.ini`**: Marking `Config.ini` Read-Only keeps WRC 4 from resetting unsupported resolutions, which triggers `CANNOTSAVECONFIG` if you try to save settings inside the game. Uncheck **Protect Config.ini (Read-Only)** in **02 Display & Config** when you want WRC 4 itself to save changes.
 - **Stock `ShowConfigurationDialog` appears on launch**: *WRC 4* always shows its built-in configuration window before starting the main game in this release. Confirm your settings in the launcher first, protect `Config.ini` as Read-Only if needed, and proceed past the stock dialog.
 - **Windows SmartScreen, antivirus, or UAC firewall prompts**: Release builds are not Authenticode-signed, so SmartScreen or antivirus tools may prompt on first run or when writing `d3d9.dll`; compare your download against `SHA256SUMS.txt` first. Enabling or removing the outbound firewall rule triggers a standard Windows UAC prompt because modifying Windows Firewall requires administrator privileges, whereas `WRC4.exe` itself stays non-elevated.
