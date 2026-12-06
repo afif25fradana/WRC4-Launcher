@@ -5,6 +5,10 @@ resolver = "3"
 [workspace.package]
 edition = "2024"
 rust-version = "1.94"
+license = "MIT"
+authors = ["Afif Fradana <afiffradana@gmail.com>"]
+repository = "https://github.com/afif25fradana/WRC4-Launcher"
+description = "Windows pre-flight configurator, DXVK/dgVoodoo2 manager, and Steam launch wrapper for WRC 4"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

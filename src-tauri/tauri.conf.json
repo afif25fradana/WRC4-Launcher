@@ -25,6 +25,24 @@
   },
   "bundle": {
     "active": true,
+    "targets": ["nsis"],
+    "publisher": "Afif Fradana",
+    "homepage": "https://github.com/afif25fradana/WRC4-Launcher",
+    "copyright": "Copyright (c) 2026 Afif Fradana",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "resources": {
+      "../LICENSE": "LICENSE",
+      "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper"
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

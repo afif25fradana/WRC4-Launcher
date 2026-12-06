@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  release:
+    name: Build Windows Release
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Install cargo-binstall
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
+        with:
+          tool: cargo-binstall
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Check frontend syntax
+        run: node --check src/main.js
+
+      - name: Install Tauri CLI
+        run: cargo binstall tauri-cli@2.13.0 -y --locked
+
+      - name: Build NSIS installer
+        run: cargo tauri build --bundles nsis -- --locked
+
+      - name: Stage release artifacts
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          GITHUB_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -match '^v(.+)$') {
+            $version = $Matches[1]
+          } else {
+            $tauriConf = Get-Content -Raw -Path 'src-tauri/tauri.conf.json' | ConvertFrom-Json
+            $version = $tauriConf.version
+          }
+
+          $stageDir = 'dist-release'
+          if (Test-Path $stageDir) {
+            Remove-Item -Recurse -Force $stageDir
+          }
+          New-Item -ItemType Directory -Path $stageDir | Out-Null
+
+          $nsisInstallers = Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*-setup.exe'
+          if (-not $nsisInstallers) {
+            throw 'No NSIS setup executable found in target/release/bundle/nsis'
+          }
+          foreach ($installer in $nsisInstallers) {
+            Copy-Item -Path $installer.FullName -Destination $stageDir
+          }
+
+          $portableDir = Join-Path $stageDir 'portable-staging'
+          New-Item -ItemType Directory -Path $portableDir | Out-Null
+          Copy-Item -Path 'target/release/wrc4-launcher.exe' -Destination $portableDir
+          Copy-Item -Path 'LICENSE' -Destination $portableDir
+          Copy-Item -Path 'THIRD_PARTY_NOTICES.md' -Destination $portableDir
+
+          $zipPath = Join-Path $stageDir "wrc4-launcher-v$version-windows-x86_64-portable.zip"
+          Compress-Archive -Path (Join-Path $portableDir '*') -DestinationPath $zipPath -Force
+          Remove-Item -Recurse -Force $portableDir
+
+          $sumLines = Get-ChildItem -Path $stageDir -File | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          }
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path $stageDir) 'SHA256SUMS.txt'), $sumLines, $utf8NoBom)
+
+      - name: Create draft GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $assets = @(Get-ChildItem -Path 'dist-release' -File | ForEach-Object { $_.FullName })
+          if ($assets.Count -eq 0) { throw "No release assets found in dist-release" }
+          gh release create "$env:RELEASE_TAG" @assets --draft --verify-tag --generate-notes
