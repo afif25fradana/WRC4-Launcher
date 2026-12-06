@@ -1,0 +1,16 @@
+:root {
+  color-scheme: dark;
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  background-color: #121417;
+  color: #e6e9ef;
+}
+
+body {
+  margin: 0;
+  padding: 24px;
+}
+
+.launcher-shell {
+  max-width: 880px;
+  margin: 0 auto;
+}

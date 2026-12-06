@@ -1,0 +1,463 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GameDirSource {
+    RegistryVdf,
+    Manual,
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvironmentStatus {
+    pub game_dir: Option<String>,
+    pub game_dir_source: GameDirSource,
+    pub config_path: String,
+    pub config_exists: bool,
+    pub config_is_read_only: bool,
+    pub steam_running: bool,
+    pub steam_cloud_active: bool,
+    pub steam_cloud_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Wrc4Config {
+    pub language_id: u32,
+    pub video_device_id: u32,
+    pub wide_screen: bool,
+    pub windowed: bool,
+    pub triple_monitor: bool,
+    pub v_sync: bool,
+    pub multisample_quality: u32,
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+    pub audio_device_id: u32,
+    pub voices: u32,
+    pub mute: bool,
+    pub speakers: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfigSaveResult {
+    pub backup_created: bool,
+    pub baseline_backup_created: bool,
+    pub is_read_only: bool,
+    pub read_only_warning: Option<String>,
+    pub steam_cloud_warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DxvkVersionId {
+    V3_2,
+    V2_7_1,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GraphicsPipelineLibraryMode {
+    #[default]
+    Auto,
+    True,
+    False,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DxvkSettings {
+    pub max_frame_rate: u32,
+    pub present_interval: i32,
+    pub dpi_aware: bool,
+    pub allow_fse: bool,
+    pub enable_graphics_pipeline_library: GraphicsPipelineLibraryMode,
+}
+
+impl Default for DxvkSettings {
+    fn default() -> Self {
+        Self {
+            max_frame_rate: 60,
+            present_interval: 1,
+            dpi_aware: true,
+            allow_fse: false,
+            enable_graphics_pipeline_library: GraphicsPipelineLibraryMode::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActiveWrapper {
+    None,
+    Dxvk { version: DxvkVersionId },
+    DgVoodoo2,
+    UnknownExternalD3d9,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VulkanStatus {
+    Available,
+    VulkanUnavailable,
+    ProbeFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GraphicsStatus {
+    pub vulkan_status: VulkanStatus,
+    pub vulkan_api_version: Option<String>,
+    pub gpu_name: Option<String>,
+    pub recommended_dxvk: Option<DxvkVersionId>,
+    pub active_wrapper: ActiveWrapper,
+    pub steam_overlay_warning: bool,
+    pub dxvk_config: Option<DxvkSettings>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FirewallState {
+    Enabled,
+    Disabled,
+    UnknownRequiresElevation,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirewallStatus {
+    pub state: FirewallState,
+    pub rules_found: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AffinityMode {
+    #[default]
+    Default,
+    SoftPCores,
+    HardPCoresCap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DefaultAffinityMode {
+    SoftCpuSets,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuTopology {
+    pub is_hybrid: bool,
+    pub logical_count: u32,
+    pub p_core_count: u32,
+    pub e_core_count: u32,
+    pub default_mode: DefaultAffinityMode,
+    pub hard_cap_supported: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchResult {
+    pub pid: u32,
+    pub affinity_applied: AffinityMode,
+    pub steam_app_id_injected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeployMode {
+    Hardlink,
+    Copy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagingEntry {
+    pub relative_path: String,
+    pub deploy_mode: DeployMode,
+    pub vanilla_sha256: String,
+    pub deployed_sha256: String,
+    pub backup_rel_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StagingStatus {
+    pub staging_dir: String,
+    pub backup_dir: String,
+    pub allowlisted_targets: Vec<String>,
+    pub entries: Vec<StagingEntry>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn dxvk_settings_defaults_match_spec() {
+        let defaults = DxvkSettings::default();
+        let val = serde_json::to_value(defaults).expect("serialize DxvkSettings");
+        assert_eq!(
+            val,
+            json!({
+                "maxFrameRate": 60,
+                "presentInterval": 1,
+                "dpiAware": true,
+                "allowFse": false,
+                "enableGraphicsPipelineLibrary": "Auto"
+            })
+        );
+    }
+
+    #[test]
+    fn enum_variants_serialize_to_exact_contract_strings() {
+        assert_eq!(
+            serde_json::to_value(GameDirSource::RegistryVdf).expect("serialize"),
+            json!("RegistryVdf")
+        );
+        assert_eq!(
+            serde_json::to_value(GameDirSource::Manual).expect("serialize"),
+            json!("Manual")
+        );
+        assert_eq!(
+            serde_json::to_value(GameDirSource::NotFound).expect("serialize"),
+            json!("NotFound")
+        );
+
+        assert_eq!(
+            serde_json::to_value(DxvkVersionId::V3_2).expect("serialize"),
+            json!("V3_2")
+        );
+        assert_eq!(
+            serde_json::to_value(DxvkVersionId::V2_7_1).expect("serialize"),
+            json!("V2_7_1")
+        );
+
+        assert_eq!(
+            serde_json::to_value(ActiveWrapper::None).expect("serialize"),
+            json!("None")
+        );
+        assert_eq!(
+            serde_json::to_value(ActiveWrapper::Dxvk {
+                version: DxvkVersionId::V2_7_1
+            })
+            .expect("serialize"),
+            json!({ "Dxvk": { "version": "V2_7_1" } })
+        );
+        assert_eq!(
+            serde_json::to_value(ActiveWrapper::DgVoodoo2).expect("serialize"),
+            json!("DgVoodoo2")
+        );
+        assert_eq!(
+            serde_json::to_value(ActiveWrapper::UnknownExternalD3d9).expect("serialize"),
+            json!("UnknownExternalD3d9")
+        );
+
+        assert_eq!(
+            serde_json::to_value(VulkanStatus::Available).expect("serialize"),
+            json!("Available")
+        );
+        assert_eq!(
+            serde_json::to_value(VulkanStatus::VulkanUnavailable).expect("serialize"),
+            json!("VulkanUnavailable")
+        );
+        assert_eq!(
+            serde_json::to_value(VulkanStatus::ProbeFailed).expect("serialize"),
+            json!("ProbeFailed")
+        );
+
+        assert_eq!(
+            serde_json::to_value(FirewallState::UnknownRequiresElevation).expect("serialize"),
+            json!("UnknownRequiresElevation")
+        );
+        assert_eq!(
+            serde_json::to_value(AffinityMode::HardPCoresCap).expect("serialize"),
+            json!("HardPCoresCap")
+        );
+        assert_eq!(
+            serde_json::to_value(DefaultAffinityMode::SoftCpuSets).expect("serialize"),
+            json!("SoftCpuSets")
+        );
+        assert_eq!(
+            serde_json::to_value(DeployMode::Hardlink).expect("serialize"),
+            json!("Hardlink")
+        );
+    }
+
+    #[test]
+    fn all_dto_structs_serialize_with_exact_camel_case_keys() {
+        let env_status = EnvironmentStatus {
+            game_dir: Some(r"C:\Games\WRC 4".to_string()),
+            game_dir_source: GameDirSource::RegistryVdf,
+            config_path: r"C:\Users\Test\AppData\Roaming\Milestone\WRC4\Config.ini".to_string(),
+            config_exists: true,
+            config_is_read_only: false,
+            steam_running: true,
+            steam_cloud_active: false,
+            steam_cloud_warning: None,
+        };
+        assert_eq!(
+            serde_json::to_value(env_status).expect("serialize EnvironmentStatus"),
+            json!({
+                "gameDir": r"C:\Games\WRC 4",
+                "gameDirSource": "RegistryVdf",
+                "configPath": r"C:\Users\Test\AppData\Roaming\Milestone\WRC4\Config.ini",
+                "configExists": true,
+                "configIsReadOnly": false,
+                "steamRunning": true,
+                "steamCloudActive": false,
+                "steamCloudWarning": null
+            })
+        );
+
+        let wrc4_cfg = Wrc4Config {
+            language_id: 9,
+            video_device_id: 0,
+            wide_screen: true,
+            windowed: false,
+            triple_monitor: false,
+            v_sync: true,
+            multisample_quality: 4,
+            width: 1920,
+            height: 1080,
+            refresh_rate: 60,
+            audio_device_id: 0,
+            voices: 32,
+            mute: false,
+            speakers: "Stereo".to_string(),
+        };
+        assert_eq!(
+            serde_json::to_value(wrc4_cfg).expect("serialize Wrc4Config"),
+            json!({
+                "languageId": 9,
+                "videoDeviceId": 0,
+                "wideScreen": true,
+                "windowed": false,
+                "tripleMonitor": false,
+                "vSync": true,
+                "multisampleQuality": 4,
+                "width": 1920,
+                "height": 1080,
+                "refreshRate": 60,
+                "audioDeviceId": 0,
+                "voices": 32,
+                "mute": false,
+                "speakers": "Stereo"
+            })
+        );
+
+        let save_result = ConfigSaveResult {
+            backup_created: true,
+            baseline_backup_created: true,
+            is_read_only: true,
+            read_only_warning: Some("CANNOTSAVECONFIG".to_string()),
+            steam_cloud_warning: None,
+        };
+        assert_eq!(
+            serde_json::to_value(save_result).expect("serialize ConfigSaveResult"),
+            json!({
+                "backupCreated": true,
+                "baselineBackupCreated": true,
+                "isReadOnly": true,
+                "readOnlyWarning": "CANNOTSAVECONFIG",
+                "steamCloudWarning": null
+            })
+        );
+
+        let gfx_status = GraphicsStatus {
+            vulkan_status: VulkanStatus::Available,
+            vulkan_api_version: Some("1.3.280".to_string()),
+            gpu_name: Some("Test GPU".to_string()),
+            recommended_dxvk: Some(DxvkVersionId::V2_7_1),
+            active_wrapper: ActiveWrapper::Dxvk {
+                version: DxvkVersionId::V2_7_1,
+            },
+            steam_overlay_warning: true,
+            dxvk_config: None,
+        };
+        assert_eq!(
+            serde_json::to_value(gfx_status).expect("serialize GraphicsStatus"),
+            json!({
+                "vulkanStatus": "Available",
+                "vulkanApiVersion": "1.3.280",
+                "gpuName": "Test GPU",
+                "recommendedDxvk": "V2_7_1",
+                "activeWrapper": { "Dxvk": { "version": "V2_7_1" } },
+                "steamOverlayWarning": true,
+                "dxvkConfig": null
+            })
+        );
+
+        let fw_status = FirewallStatus {
+            state: FirewallState::Enabled,
+            rules_found: vec!["WRC4-Launcher Outbound Block (WRC4.exe)".to_string()],
+        };
+        assert_eq!(
+            serde_json::to_value(fw_status).expect("serialize FirewallStatus"),
+            json!({
+                "state": "Enabled",
+                "rulesFound": ["WRC4-Launcher Outbound Block (WRC4.exe)"]
+            })
+        );
+
+        let cpu = CpuTopology {
+            is_hybrid: true,
+            logical_count: 20,
+            p_core_count: 12,
+            e_core_count: 8,
+            default_mode: DefaultAffinityMode::SoftCpuSets,
+            hard_cap_supported: true,
+        };
+        assert_eq!(
+            serde_json::to_value(cpu).expect("serialize CpuTopology"),
+            json!({
+                "isHybrid": true,
+                "logicalCount": 20,
+                "pCoreCount": 12,
+                "eCoreCount": 8,
+                "defaultMode": "SoftCpuSets",
+                "hardCapSupported": true
+            })
+        );
+
+        let launch = LaunchResult {
+            pid: 4242,
+            affinity_applied: AffinityMode::SoftPCores,
+            steam_app_id_injected: true,
+        };
+        assert_eq!(
+            serde_json::to_value(launch).expect("serialize LaunchResult"),
+            json!({
+                "pid": 4242,
+                "affinityApplied": "SoftPCores",
+                "steamAppIdInjected": true
+            })
+        );
+
+        let staging = StagingStatus {
+            staging_dir: r"C:\Games\WRC 4\_wrc4_launcher\staging".to_string(),
+            backup_dir: r"C:\Games\WRC 4\_wrc4_launcher\vanilla_backup".to_string(),
+            allowlisted_targets: vec!["Data.mix".to_string()],
+            entries: vec![StagingEntry {
+                relative_path: "Data.mix".to_string(),
+                deploy_mode: DeployMode::Hardlink,
+                vanilla_sha256: "13851f8c190e7e9cb2abb660264e0374d62bf9b5d99fcb802139ff043927a83e"
+                    .to_string(),
+                deployed_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+                    .to_string(),
+                backup_rel_path: "Data.mix.vanilla".to_string(),
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(staging).expect("serialize StagingStatus"),
+            json!({
+                "stagingDir": r"C:\Games\WRC 4\_wrc4_launcher\staging",
+                "backupDir": r"C:\Games\WRC 4\_wrc4_launcher\vanilla_backup",
+                "allowlistedTargets": ["Data.mix"],
+                "entries": [{
+                    "relativePath": "Data.mix",
+                    "deployMode": "Hardlink",
+                    "vanillaSha256": "13851f8c190e7e9cb2abb660264e0374d62bf9b5d99fcb802139ff043927a83e",
+                    "deployedSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                    "backupRelPath": "Data.mix.vanilla"
+                }]
+            })
+        );
+    }
+}
