@@ -19,7 +19,7 @@ use crate::dto::{EnvironmentStatus, GameDirSource};
 use crate::error::{ErrorCode, LauncherError};
 use crate::win32_raii::{CoTaskMemPwstr, OwnedHandle, is_file_read_only};
 
-const WRC4_APP_ID: &str = "256330";
+pub(crate) const WRC4_APP_ID: &str = "256330";
 const STEAM_CLOUD_WARNING: &str =
     "Steam Cloud is enabled for WRC 4 and may overwrite Config.ini on launch.";
 
@@ -648,14 +648,7 @@ pub fn read_steam_root_from_registry() -> Option<PathBuf> {
     None
 }
 
-pub fn is_steam_process_running() -> bool {
-    let Some(pid) = reg_get_dword(
-        HKEY_CURRENT_USER,
-        r"Software\Valve\Steam\ActiveProcess",
-        "pid",
-    ) else {
-        return false;
-    };
+pub(crate) fn is_steam_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
@@ -705,6 +698,57 @@ pub fn is_steam_process_running() -> bool {
     }
 
     false
+}
+
+pub fn is_steam_process_running() -> bool {
+    let Some(pid) = reg_get_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Valve\Steam\ActiveProcess",
+        "pid",
+    ) else {
+        return false;
+    };
+    is_steam_pid_alive(pid)
+}
+
+pub(crate) fn validate_steam_session(
+    pid: Option<u32>,
+    active_user: Option<u32>,
+    is_pid_steam: impl FnOnce(u32) -> bool,
+) -> Result<(), LauncherError> {
+    let Some(pid) = pid.filter(|&p| p > 0) else {
+        return Err(LauncherError::new(
+            ErrorCode::SteamNotRunning,
+            "Steam client is not running (no active Steam PID)",
+        ));
+    };
+    if active_user.filter(|&u| u > 0).is_none() {
+        return Err(LauncherError::new(
+            ErrorCode::SteamNotRunning,
+            "Steam user session is not logged in (ActiveUser is 0)",
+        ));
+    }
+    if !is_pid_steam(pid) {
+        return Err(LauncherError::new(
+            ErrorCode::SteamNotRunning,
+            "Steam client process is not active",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn verify_steam_session_ready() -> Result<(), LauncherError> {
+    let pid = reg_get_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Valve\Steam\ActiveProcess",
+        "pid",
+    );
+    let active_user = reg_get_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Valve\Steam\ActiveProcess",
+        "ActiveUser",
+    );
+    validate_steam_session(pid, active_user, is_steam_pid_alive)
 }
 
 #[cfg(test)]
@@ -974,5 +1018,41 @@ mod tests {
         assert!(detect_steam_cloud_in_userdata(&steam_root));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_steam_session_requires_nonzero_pid_active_user_and_live_steam() {
+        assert_eq!(
+            validate_steam_session(None, Some(1), |_| true)
+                .expect_err("missing pid")
+                .code,
+            ErrorCode::SteamNotRunning
+        );
+        assert_eq!(
+            validate_steam_session(Some(0), Some(1), |_| true)
+                .expect_err("zero pid")
+                .code,
+            ErrorCode::SteamNotRunning
+        );
+        assert_eq!(
+            validate_steam_session(Some(4242), None, |_| true)
+                .expect_err("missing ActiveUser")
+                .code,
+            ErrorCode::SteamNotRunning
+        );
+        assert_eq!(
+            validate_steam_session(Some(4242), Some(0), |_| true)
+                .expect_err("zero ActiveUser")
+                .code,
+            ErrorCode::SteamNotRunning
+        );
+        assert_eq!(
+            validate_steam_session(Some(4242), Some(12345), |_| false)
+                .expect_err("dead or non-steam pid")
+                .code,
+            ErrorCode::SteamNotRunning
+        );
+        validate_steam_session(Some(4242), Some(12345), |pid| pid == 4242)
+            .expect("valid steam session");
     }
 }

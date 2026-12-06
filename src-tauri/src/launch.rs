@@ -1,0 +1,803 @@
+use std::ffi::{OsStr, OsString, c_void};
+use std::os::windows::ffi::OsStrExt;
+use std::path::Path;
+
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, WIN32_ERROR};
+use windows::Win32::System::SystemInformation::{
+    CpuSetInformation, GROUP_AFFINITY, GetLogicalProcessorInformationEx,
+    GetSystemCpuSetInformation, PROCESSOR_RELATIONSHIP, RelationProcessorCore,
+    SYSTEM_CPU_SET_INFORMATION, SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX,
+};
+use windows::Win32::System::Threading::{
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, GetActiveProcessorGroupCount,
+    PROCESS_INFORMATION, STARTUPINFOW, SetProcessAffinityMask, SetProcessDefaultCpuSets,
+};
+use windows::core::{PCWSTR, PWSTR};
+
+use crate::AppState;
+use crate::dto::{AffinityMode, CpuTopology, DefaultAffinityMode, LaunchResult};
+use crate::error::{ErrorCode, LauncherError};
+use crate::game_detect::WRC4_APP_ID;
+use crate::settings;
+use crate::win32_raii::{OwnedHandle, SuspendedProcessGuard, to_wide_null};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CoreTopologyInput {
+    pub efficiency_class: u8,
+    pub group_mask: usize,
+    pub logical_count: u32,
+}
+
+pub(crate) fn summarize_cpu_topology(
+    cores: &[CoreTopologyInput],
+    group_count: u16,
+) -> (CpuTopology, usize) {
+    if cores.is_empty() {
+        return (
+            CpuTopology {
+                is_hybrid: false,
+                logical_count: 0,
+                p_core_count: 0,
+                e_core_count: 0,
+                default_mode: DefaultAffinityMode::None,
+                hard_cap_supported: false,
+            },
+            0,
+        );
+    }
+
+    let mut min_eff = u8::MAX;
+    let mut max_eff = 0u8;
+    let mut logical_count = 0u32;
+
+    for core in cores {
+        min_eff = min_eff.min(core.efficiency_class);
+        max_eff = max_eff.max(core.efficiency_class);
+        logical_count = logical_count.saturating_add(core.logical_count);
+    }
+
+    let is_hybrid = max_eff > min_eff;
+    let mut p_core_count = 0u32;
+    let mut e_core_count = 0u32;
+    let mut p_core_mask = 0usize;
+
+    for core in cores {
+        if !is_hybrid || core.efficiency_class == max_eff {
+            p_core_count = p_core_count.saturating_add(1);
+            p_core_mask |= core.group_mask;
+        } else {
+            e_core_count = e_core_count.saturating_add(1);
+        }
+    }
+
+    let hard_cap_supported =
+        is_hybrid && group_count == 1 && logical_count <= 64 && p_core_mask != 0;
+    let default_mode = if is_hybrid {
+        DefaultAffinityMode::SoftCpuSets
+    } else {
+        DefaultAffinityMode::None
+    };
+
+    (
+        CpuTopology {
+            is_hybrid,
+            logical_count,
+            p_core_count,
+            e_core_count,
+            default_mode,
+            hard_cap_supported,
+        },
+        p_core_mask,
+    )
+}
+
+fn parse_processor_topology_bytes(bytes: &[u8]) -> Vec<CoreTopologyInput> {
+    let mut cores = Vec::new();
+    let base_ptr = bytes.as_ptr();
+    let total_bytes = bytes.len();
+    let mut offset = 0usize;
+
+    while offset + 8 <= total_bytes {
+        // SAFETY: `offset + 8 <= total_bytes` guarantees the 8-byte header is within `bytes`.
+        let entry_ptr = unsafe {
+            base_ptr
+                .add(offset)
+                .cast::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>()
+        };
+        // SAFETY: `Relationship` and `Size` lie within the 8-byte header checked above.
+        let relationship =
+            unsafe { std::ptr::addr_of!((*entry_ptr).Relationship).read_unaligned() };
+        // SAFETY: `Size` lies within the 8-byte header checked above.
+        let entry_size = unsafe { std::ptr::addr_of!((*entry_ptr).Size).read_unaligned() } as usize;
+        if entry_size < 8
+            || offset
+                .checked_add(entry_size)
+                .is_none_or(|end| end > total_bytes)
+        {
+            break;
+        }
+
+        if relationship == RelationProcessorCore {
+            // SAFETY: Computing a field pointer via `addr_of!` does not dereference `entry_ptr`.
+            let proc_ptr = unsafe { std::ptr::addr_of!((*entry_ptr).Anonymous.Processor) };
+            let min_proc_bytes = (proc_ptr as usize - entry_ptr as usize)
+                + std::mem::size_of::<PROCESSOR_RELATIONSHIP>();
+            if entry_size >= min_proc_bytes {
+                // SAFETY: `entry_size >= min_proc_bytes` and `offset + entry_size <= total_bytes` keep `Processor` fields in bounds.
+                let efficiency_class =
+                    unsafe { std::ptr::addr_of!((*proc_ptr).EfficiencyClass).read_unaligned() };
+                // SAFETY: Same bounds guarantee `GroupCount` is in bounds.
+                let group_count =
+                    unsafe { std::ptr::addr_of!((*proc_ptr).GroupCount).read_unaligned() };
+                if group_count >= 1 {
+                    // SAFETY: `PROCESSOR_RELATIONSHIP` includes `GroupMask[0]`.
+                    let group_mask_ptr = unsafe { std::ptr::addr_of!((*proc_ptr).GroupMask) }
+                        .cast::<GROUP_AFFINITY>();
+                    // SAFETY: `group_count >= 1` and `GroupMask[0]` is within `min_proc_bytes`.
+                    let mask =
+                        unsafe { std::ptr::addr_of!((*group_mask_ptr).Mask).read_unaligned() };
+                    cores.push(CoreTopologyInput {
+                        efficiency_class,
+                        group_mask: mask,
+                        logical_count: mask.count_ones(),
+                    });
+                }
+            }
+        }
+
+        offset += entry_size;
+    }
+
+    cores
+}
+
+fn query_cpu_topology_details() -> Result<(CpuTopology, usize, Vec<u32>), LauncherError> {
+    let mut byte_len: u32 = 0;
+    // SAFETY: Querying required buffer size with null output pointer.
+    let first_res =
+        unsafe { GetLogicalProcessorInformationEx(RelationProcessorCore, None, &mut byte_len) };
+    if let Err(err) = first_res
+        && WIN32_ERROR::from_error(&err) != Some(ERROR_INSUFFICIENT_BUFFER)
+    {
+        return Err(LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "Failed to query logical processor topology size",
+        )
+        .with_detail(err.to_string()));
+    }
+
+    let elem_size = std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>();
+    let mut aligned_buf = vec![
+        SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX::default();
+        (byte_len as usize).div_ceil(elem_size).max(1)
+    ];
+    let mut out_bytes = (aligned_buf.len() * elem_size) as u32;
+
+    // SAFETY: `aligned_buf` is properly aligned for `SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX` and has `out_bytes` capacity.
+    unsafe {
+        GetLogicalProcessorInformationEx(
+            RelationProcessorCore,
+            Some(aligned_buf.as_mut_ptr()),
+            &mut out_bytes,
+        )
+    }
+    .map_err(|err| {
+        LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "Failed to query logical processor topology",
+        )
+        .with_detail(err.to_string())
+    })?;
+
+    let total_bytes = (out_bytes as usize).min(aligned_buf.len() * elem_size);
+    // SAFETY: `aligned_buf` is initialized and `total_bytes` is bounded by its byte capacity.
+    let raw_bytes =
+        unsafe { std::slice::from_raw_parts(aligned_buf.as_ptr().cast::<u8>(), total_bytes) };
+    let cores = parse_processor_topology_bytes(raw_bytes);
+
+    // SAFETY: No preconditions for `GetActiveProcessorGroupCount`.
+    let group_count = unsafe { GetActiveProcessorGroupCount() };
+    let (topology, p_core_mask) = summarize_cpu_topology(&cores, group_count);
+
+    let p_core_cpu_set_ids = if topology.is_hybrid {
+        query_p_core_cpu_set_ids()?
+    } else {
+        Vec::new()
+    };
+
+    Ok((topology, p_core_mask, p_core_cpu_set_ids))
+}
+
+fn parse_p_core_cpu_set_bytes(bytes: &[u8]) -> Vec<u32> {
+    let mut sets = Vec::new();
+    let base_ptr = bytes.as_ptr();
+    let total_bytes = bytes.len();
+    let mut offset = 0usize;
+    let mut max_eff = 0u8;
+
+    while offset + 8 <= total_bytes {
+        // SAFETY: `offset + 8 <= total_bytes` guarantees the 8-byte header is within `bytes`.
+        let entry_ptr = unsafe { base_ptr.add(offset).cast::<SYSTEM_CPU_SET_INFORMATION>() };
+        // SAFETY: `Size` and `Type` lie within the 8-byte header checked above.
+        let entry_size = unsafe { std::ptr::addr_of!((*entry_ptr).Size).read_unaligned() } as usize;
+        // SAFETY: `Type` lies within the 8-byte header checked above.
+        let entry_type = unsafe { std::ptr::addr_of!((*entry_ptr).Type).read_unaligned() };
+        if entry_size < 8
+            || offset
+                .checked_add(entry_size)
+                .is_none_or(|end| end > total_bytes)
+        {
+            break;
+        }
+
+        if entry_type == CpuSetInformation {
+            // SAFETY: Computing field pointers via `addr_of!` does not dereference `entry_ptr`.
+            let cpu_set_ptr = unsafe { std::ptr::addr_of!((*entry_ptr).Anonymous.CpuSet) };
+            // SAFETY: Computing field pointer via `addr_of!` does not dereference `cpu_set_ptr`.
+            let id_ptr = unsafe { std::ptr::addr_of!((*cpu_set_ptr).Id) };
+            let id_end = (id_ptr as usize - entry_ptr as usize) + std::mem::size_of::<u32>();
+            // SAFETY: Computing field pointer via `addr_of!` does not dereference `cpu_set_ptr`.
+            let eff_ptr = unsafe { std::ptr::addr_of!((*cpu_set_ptr).EfficiencyClass) };
+            let eff_end = (eff_ptr as usize - entry_ptr as usize) + std::mem::size_of::<u8>();
+            if entry_size >= id_end.max(eff_end) {
+                // SAFETY: `entry_size` covers both `Id` and `EfficiencyClass` within `total_bytes`.
+                let id = unsafe { id_ptr.read_unaligned() };
+                // SAFETY: Same bounds guarantee `EfficiencyClass` is in bounds.
+                let eff = unsafe { eff_ptr.read_unaligned() };
+                max_eff = max_eff.max(eff);
+                sets.push((id, eff));
+            }
+        }
+
+        offset += entry_size;
+    }
+
+    sets.into_iter()
+        .filter_map(|(id, eff)| if eff == max_eff { Some(id) } else { None })
+        .collect()
+}
+
+fn query_p_core_cpu_set_ids() -> Result<Vec<u32>, LauncherError> {
+    let mut required_bytes: u32 = 0;
+    // SAFETY: Querying required buffer size for `GetSystemCpuSetInformation`.
+    let _ = unsafe { GetSystemCpuSetInformation(None, 0, &mut required_bytes, None, None) };
+    if required_bytes == 0 {
+        return Ok(Vec::new());
+    }
+
+    let elem_size = std::mem::size_of::<SYSTEM_CPU_SET_INFORMATION>();
+    let mut buf = vec![
+        SYSTEM_CPU_SET_INFORMATION::default();
+        (required_bytes as usize).div_ceil(elem_size).max(1)
+    ];
+    let mut returned_bytes: u32 = 0;
+    // SAFETY: `buf` is aligned for `SYSTEM_CPU_SET_INFORMATION` with capacity `buf.len() * elem_size`.
+    let ok = unsafe {
+        GetSystemCpuSetInformation(
+            Some(buf.as_mut_ptr()),
+            (buf.len() * elem_size) as u32,
+            &mut returned_bytes,
+            None,
+            None,
+        )
+    };
+    if !ok.as_bool() {
+        return Err(LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "Failed to query system CPU set information",
+        )
+        .with_detail(std::io::Error::last_os_error().to_string()));
+    }
+
+    let total_bytes = (returned_bytes as usize).min(buf.len() * elem_size);
+    // SAFETY: `buf` is initialized and `total_bytes` is bounded by its byte capacity.
+    let raw_bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), total_bytes) };
+    Ok(parse_p_core_cpu_set_bytes(raw_bytes))
+}
+
+#[tauri::command]
+pub fn probe_cpu_topology() -> Result<CpuTopology, LauncherError> {
+    let (topology, _, _) = query_cpu_topology_details()?;
+    Ok(topology)
+}
+
+fn contains_interior_nul(os: &OsStr) -> bool {
+    os.encode_wide().any(|u| u == 0)
+}
+
+pub(crate) fn build_steam_env_block<I>(parent_env: I) -> Vec<u16>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    let mut entries: Vec<(OsString, OsString)> = Vec::new();
+
+    for (key, val) in parent_env {
+        if contains_interior_nul(&key) || contains_interior_nul(&val) {
+            continue;
+        }
+        let key_lossy = key.to_string_lossy();
+        if key_lossy.eq_ignore_ascii_case("SteamAppId")
+            || key_lossy.eq_ignore_ascii_case("SteamGameId")
+        {
+            continue;
+        }
+        if let Some(existing) = entries
+            .iter_mut()
+            .find(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case(&key_lossy))
+        {
+            existing.1 = val;
+        } else {
+            entries.push((key, val));
+        }
+    }
+
+    entries.push((OsString::from("SteamAppId"), OsString::from(WRC4_APP_ID)));
+    entries.push((OsString::from("SteamGameId"), OsString::from(WRC4_APP_ID)));
+
+    entries.sort_by(|(a, _), (b, _)| {
+        a.to_string_lossy()
+            .to_ascii_lowercase()
+            .cmp(&b.to_string_lossy().to_ascii_lowercase())
+    });
+
+    let mut block = Vec::new();
+    for (key, val) in entries {
+        block.extend(key.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(val.encode_wide());
+        block.push(0);
+    }
+    block.push(0);
+    if block.len() == 1 {
+        block.push(0);
+    }
+    block
+}
+
+pub(crate) fn build_quoted_command_line(exe_path: &Path) -> Result<Vec<u16>, LauncherError> {
+    let mut cmd = OsString::from("\"");
+    cmd.push(exe_path.as_os_str());
+    cmd.push("\"");
+    to_wide_null(&cmd)
+}
+
+#[tauri::command]
+pub fn launch_wrc4(
+    state: tauri::State<'_, AppState>,
+    affinity_mode: AffinityMode,
+) -> Result<LaunchResult, LauncherError> {
+    let settings_path = settings::default_settings_path()?;
+    launch_wrc4_with(&state, affinity_mode, &settings_path)
+}
+
+pub(crate) fn resolve_effective_affinity(
+    requested: AffinityMode,
+    topology: &CpuTopology,
+    has_p_core_sets: bool,
+) -> Result<AffinityMode, LauncherError> {
+    match requested {
+        AffinityMode::Default | AffinityMode::SoftPCores => {
+            if topology.is_hybrid && has_p_core_sets {
+                Ok(AffinityMode::SoftPCores)
+            } else {
+                Ok(AffinityMode::Default)
+            }
+        }
+        AffinityMode::HardPCoresCap => {
+            if !topology.is_hybrid || !topology.hard_cap_supported {
+                Err(LauncherError::new(
+                    ErrorCode::Win32ApiError,
+                    "HardPCoresCap is not supported on this CPU topology",
+                ))
+            } else {
+                Ok(AffinityMode::HardPCoresCap)
+            }
+        }
+    }
+}
+
+fn sync_preferred_affinity_mode(
+    settings_path: &Path,
+    affinity_mode: AffinityMode,
+) -> Result<(), LauncherError> {
+    let mut current_settings = settings::load_from_path(settings_path)?;
+    current_settings.preferred_affinity_mode = affinity_mode;
+    settings::save_to_path(settings_path, &current_settings)
+}
+
+fn persist_preferred_affinity_mode_non_fatal(settings_path: &Path, affinity_mode: AffinityMode) {
+    if let Err(err) = sync_preferred_affinity_mode(settings_path, affinity_mode) {
+        eprintln!("Warning: failed to persist preferred_affinity_mode: {err}");
+    }
+}
+
+pub(crate) fn launch_wrc4_with(
+    state: &AppState,
+    affinity_mode: AffinityMode,
+    settings_path: &Path,
+) -> Result<LaunchResult, LauncherError> {
+    let game_dir = crate::require_pinned_game_dir(state)?;
+    let exe_path = game_dir.join("WRC4.exe");
+    if !exe_path.is_file() {
+        return Err(LauncherError::new(
+            ErrorCode::GameNotFound,
+            "WRC4.exe not found in pinned game directory",
+        )
+        .with_detail(exe_path.display().to_string()));
+    }
+
+    crate::game_detect::verify_steam_session_ready()?;
+
+    let (topology, p_core_mask, p_core_cpu_set_ids) = query_cpu_topology_details()?;
+    let effective_mode =
+        resolve_effective_affinity(affinity_mode, &topology, !p_core_cpu_set_ids.is_empty())?;
+    if effective_mode == AffinityMode::HardPCoresCap && p_core_mask == 0 {
+        return Err(LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "HardPCoresCap is not supported on this CPU topology",
+        ));
+    }
+
+    let app_w = to_wide_null(exe_path.as_os_str())?;
+    let mut cmd_w = build_quoted_command_line(&exe_path)?;
+    let cwd_w = to_wide_null(game_dir.as_os_str())?;
+    let env_block = build_steam_env_block(std::env::vars_os());
+
+    let si = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut pi = PROCESS_INFORMATION::default();
+
+    // SAFETY: All UTF-16 buffers are NUL-terminated (`env_block` is double-NUL terminated) and valid for the call.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(app_w.as_ptr()),
+            Some(PWSTR(cmd_w.as_mut_ptr())),
+            None,
+            None,
+            false,
+            CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+            Some(env_block.as_ptr().cast::<c_void>()),
+            PCWSTR(cwd_w.as_ptr()),
+            &si,
+            &mut pi,
+        )
+    }
+    .map_err(|err| {
+        LauncherError::new(ErrorCode::Win32ApiError, "Failed to launch WRC4.exe")
+            .with_detail(err.to_string())
+    })?;
+
+    let process_handle = OwnedHandle::new(pi.hProcess).ok_or_else(|| {
+        LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "CreateProcessW returned an invalid process handle",
+        )
+    })?;
+    let thread_handle = OwnedHandle::new(pi.hThread).ok_or_else(|| {
+        LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "CreateProcessW returned an invalid thread handle",
+        )
+    })?;
+
+    let guard = SuspendedProcessGuard::new(process_handle, thread_handle);
+
+    match effective_mode {
+        AffinityMode::HardPCoresCap => {
+            // SAFETY: `guard.process_handle()` is a valid suspended process handle; `p_core_mask` is non-zero.
+            unsafe { SetProcessAffinityMask(guard.process_handle(), p_core_mask) }.map_err(
+                |err| {
+                    LauncherError::new(
+                        ErrorCode::Win32ApiError,
+                        "Failed to apply hard P-core affinity mask",
+                    )
+                    .with_detail(err.to_string())
+                },
+            )?;
+        }
+        AffinityMode::SoftPCores => {
+            // SAFETY: `guard.process_handle()` is a valid suspended process handle and `p_core_cpu_set_ids` is non-empty.
+            let ok = unsafe {
+                SetProcessDefaultCpuSets(guard.process_handle(), Some(&p_core_cpu_set_ids))
+            };
+            if !ok.as_bool() {
+                return Err(LauncherError::new(
+                    ErrorCode::Win32ApiError,
+                    "Failed to apply soft P-core CPU sets",
+                )
+                .with_detail(std::io::Error::last_os_error().to_string()));
+            }
+        }
+        AffinityMode::Default => {}
+    }
+
+    guard.resume()?;
+
+    persist_preferred_affinity_mode_non_fatal(settings_path, affinity_mode);
+
+    Ok(LaunchResult {
+        pid: pi.dwProcessId,
+        affinity_applied: effective_mode,
+        steam_app_id_injected: true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn summarize_cpu_topology_handles_uniform_hybrid_and_multigroup() {
+        let uniform = vec![
+            CoreTopologyInput {
+                efficiency_class: 0,
+                group_mask: 0b0011,
+                logical_count: 2,
+            },
+            CoreTopologyInput {
+                efficiency_class: 0,
+                group_mask: 0b1100,
+                logical_count: 2,
+            },
+        ];
+        let (topo_u, mask_u) = summarize_cpu_topology(&uniform, 1);
+        assert!(!topo_u.is_hybrid);
+        assert_eq!(topo_u.logical_count, 4);
+        assert_eq!(topo_u.p_core_count, 2);
+        assert_eq!(topo_u.e_core_count, 0);
+        assert_eq!(topo_u.default_mode, DefaultAffinityMode::None);
+        assert!(!topo_u.hard_cap_supported);
+        assert_eq!(mask_u, 0b1111);
+
+        let hybrid = vec![
+            CoreTopologyInput {
+                efficiency_class: 1,
+                group_mask: 0b0011,
+                logical_count: 2,
+            },
+            CoreTopologyInput {
+                efficiency_class: 0,
+                group_mask: 0b0100,
+                logical_count: 1,
+            },
+        ];
+        let (topo_h, mask_h) = summarize_cpu_topology(&hybrid, 1);
+        assert!(topo_h.is_hybrid);
+        assert_eq!(topo_h.logical_count, 3);
+        assert_eq!(topo_h.p_core_count, 1);
+        assert_eq!(topo_h.e_core_count, 1);
+        assert_eq!(topo_h.default_mode, DefaultAffinityMode::SoftCpuSets);
+        assert!(topo_h.hard_cap_supported);
+        assert_eq!(mask_h, 0b0011);
+
+        let (topo_multi, _) = summarize_cpu_topology(&hybrid, 2);
+        assert!(!topo_multi.hard_cap_supported);
+    }
+
+    #[test]
+    fn build_steam_env_block_overrides_case_insensitively_sorts_and_double_nuls() {
+        let parent = vec![
+            (OsString::from("zeta"), OsString::from("1")),
+            (OsString::from("STEAMAPPID"), OsString::from("999")),
+            (OsString::from("Alpha"), OsString::from("ok")),
+            (OsString::from("Bad\0Key"), OsString::from("skip")),
+            (OsString::from("SkipVal"), OsString::from("a\0b")),
+        ];
+        let block = build_steam_env_block(parent);
+        assert!(block.ends_with(&[0, 0]), "must end with double NUL");
+        let text = String::from_utf16_lossy(&block[..block.len() - 2]);
+        let entries: Vec<&str> = text.split('\0').collect();
+        assert_eq!(
+            entries,
+            vec![
+                "Alpha=ok",
+                "SteamAppId=256330",
+                "SteamGameId=256330",
+                "zeta=1",
+            ]
+        );
+    }
+
+    #[test]
+    fn build_quoted_command_line_wraps_path_with_quotes_and_nul() {
+        let cmd = build_quoted_command_line(Path::new(r"C:\Games\WRC 4\WRC4.exe"))
+            .expect("quoted command line");
+        assert_eq!(cmd.last().copied(), Some(0));
+        let text = String::from_utf16_lossy(&cmd[..cmd.len() - 1]);
+        assert_eq!(text, r#""C:\Games\WRC 4\WRC4.exe""#);
+    }
+
+    #[test]
+    fn probe_cpu_topology_returns_consistent_host_topology() {
+        let topo = probe_cpu_topology().expect("probe_cpu_topology");
+        assert!(topo.logical_count >= 1);
+        assert!(topo.p_core_count >= 1);
+        if topo.is_hybrid {
+            assert_eq!(topo.default_mode, DefaultAffinityMode::SoftCpuSets);
+        } else {
+            assert_eq!(topo.default_mode, DefaultAffinityMode::None);
+            assert!(!topo.hard_cap_supported);
+        }
+    }
+
+    #[test]
+    fn launch_wrc4_with_validates_pinned_dir_and_executable_presence() {
+        let state = AppState::new();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("wrc4_launch_test_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let settings_path = temp_dir.join("settings.json");
+
+        let err = launch_wrc4_with(&state, AffinityMode::Default, &settings_path)
+            .expect_err("unpinned game_dir");
+        assert_eq!(err.code, ErrorCode::GameNotFound);
+
+        state
+            .set_game_dir(PathBuf::from(&temp_dir))
+            .expect("pin temp dir");
+        let err = launch_wrc4_with(&state, AffinityMode::Default, &settings_path)
+            .expect_err("missing WRC4.exe");
+        assert_eq!(err.code, ErrorCode::GameNotFound);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn resolve_effective_affinity_maps_modes_for_hybrid_and_uniform_topologies() {
+        let uniform = CpuTopology {
+            is_hybrid: false,
+            logical_count: 8,
+            p_core_count: 4,
+            e_core_count: 0,
+            default_mode: DefaultAffinityMode::None,
+            hard_cap_supported: false,
+        };
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::HardPCoresCap, &uniform, false)
+                .expect_err("HardPCoresCap must fail on uniform CPU")
+                .code,
+            ErrorCode::Win32ApiError
+        );
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::Default, &uniform, false)
+                .expect("Default allowed on uniform"),
+            AffinityMode::Default
+        );
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::SoftPCores, &uniform, true)
+                .expect("SoftPCores falls back to Default on uniform"),
+            AffinityMode::Default
+        );
+
+        let hybrid = CpuTopology {
+            is_hybrid: true,
+            logical_count: 16,
+            p_core_count: 8,
+            e_core_count: 8,
+            default_mode: DefaultAffinityMode::SoftCpuSets,
+            hard_cap_supported: true,
+        };
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::Default, &hybrid, true)
+                .expect("Default promotes to SoftPCores on hybrid with CPU sets"),
+            AffinityMode::SoftPCores
+        );
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::Default, &hybrid, false)
+                .expect("Default stays Default on hybrid without CPU sets"),
+            AffinityMode::Default
+        );
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::SoftPCores, &hybrid, true)
+                .expect("SoftPCores stays SoftPCores on hybrid with CPU sets"),
+            AffinityMode::SoftPCores
+        );
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::SoftPCores, &hybrid, false)
+                .expect("SoftPCores falls back to Default without CPU sets"),
+            AffinityMode::Default
+        );
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::HardPCoresCap, &hybrid, true)
+                .expect("HardPCoresCap allowed on supported hybrid"),
+            AffinityMode::HardPCoresCap
+        );
+
+        let hybrid_no_hard_cap = CpuTopology {
+            hard_cap_supported: false,
+            ..hybrid
+        };
+        assert_eq!(
+            resolve_effective_affinity(AffinityMode::HardPCoresCap, &hybrid_no_hard_cap, true)
+                .expect_err("HardPCoresCap must fail when hard_cap_supported is false")
+                .code,
+            ErrorCode::Win32ApiError
+        );
+    }
+
+    #[test]
+    fn parse_win32_topology_and_cpu_set_bytes_handle_truncated_and_valid_entries() {
+        assert!(parse_processor_topology_bytes(&[0u8; 4]).is_empty());
+        assert!(parse_p_core_cpu_set_bytes(&[0u8; 4]).is_empty());
+
+        let mut topo_entry = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX {
+            Relationship: RelationProcessorCore,
+            Size: std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: Test fixture initializes the `Processor` union arm for `RelationProcessorCore`.
+        unsafe {
+            topo_entry.Anonymous.Processor.EfficiencyClass = 1;
+            topo_entry.Anonymous.Processor.GroupCount = 1;
+            topo_entry.Anonymous.Processor.GroupMask[0].Mask = 0b0011;
+        }
+
+        // SAFETY: `topo_entry` is initialized for its full struct size.
+        let topo_bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&raw const topo_entry).cast::<u8>(),
+                std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(),
+            )
+        };
+        let mut unaligned_topo = vec![0u8; 1];
+        unaligned_topo.extend_from_slice(topo_bytes);
+        let parsed_topo = parse_processor_topology_bytes(&unaligned_topo[1..]);
+        assert_eq!(
+            parsed_topo,
+            vec![CoreTopologyInput {
+                efficiency_class: 1,
+                group_mask: 0b0011,
+                logical_count: 2,
+            }]
+        );
+
+        let mut cpu_set_entry = SYSTEM_CPU_SET_INFORMATION {
+            Size: std::mem::size_of::<SYSTEM_CPU_SET_INFORMATION>() as u32,
+            Type: CpuSetInformation,
+            ..Default::default()
+        };
+        cpu_set_entry.Anonymous.CpuSet.Id = 256;
+        cpu_set_entry.Anonymous.CpuSet.EfficiencyClass = 1;
+
+        // SAFETY: `cpu_set_entry` is initialized for its full struct size.
+        let cpu_set_bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&raw const cpu_set_entry).cast::<u8>(),
+                std::mem::size_of::<SYSTEM_CPU_SET_INFORMATION>(),
+            )
+        };
+        let mut unaligned_sets = vec![0u8; 1];
+        unaligned_sets.extend_from_slice(cpu_set_bytes);
+        assert_eq!(parse_p_core_cpu_set_bytes(&unaligned_sets[1..]), vec![256]);
+    }
+
+    #[test]
+    fn sync_preferred_affinity_mode_persists_valid_path_and_non_fatal_wrapper_ignores_io_error() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("wrc4_sync_test_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let settings_path = temp_dir.join("settings.json");
+
+        sync_preferred_affinity_mode(&settings_path, AffinityMode::SoftPCores)
+            .expect("sync to valid path");
+        let loaded = settings::load_from_path(&settings_path).expect("load persisted settings");
+        assert_eq!(loaded.preferred_affinity_mode, AffinityMode::SoftPCores);
+
+        let invalid_path = temp_dir.clone();
+        persist_preferred_affinity_mode_non_fatal(&invalid_path, AffinityMode::HardPCoresCap);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+}

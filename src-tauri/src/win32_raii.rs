@@ -55,7 +55,7 @@ impl Drop for CoTaskMemPwstr {
     }
 }
 
-fn to_wide_null(os: &OsStr) -> Result<Vec<u16>, LauncherError> {
+pub(crate) fn to_wide_null(os: &OsStr) -> Result<Vec<u16>, LauncherError> {
     let mut wide = Vec::with_capacity(os.len() + 1);
     for unit in os.encode_wide() {
         if unit == 0 {
@@ -204,6 +204,54 @@ impl Drop for TempFileGuard {
     fn drop(&mut self) {
         if self.armed {
             let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct SuspendedProcessGuard {
+    process: OwnedHandle,
+    thread: OwnedHandle,
+    armed: bool,
+}
+
+impl SuspendedProcessGuard {
+    pub fn new(process: OwnedHandle, thread: OwnedHandle) -> Self {
+        Self {
+            process,
+            thread,
+            armed: true,
+        }
+    }
+
+    pub fn process_handle(&self) -> HANDLE {
+        self.process.as_raw()
+    }
+
+    pub fn resume(mut self) -> Result<(), LauncherError> {
+        // SAFETY: `self.thread` is a valid suspended thread handle owned by `self`.
+        let prev_suspend_count =
+            unsafe { windows::Win32::System::Threading::ResumeThread(self.thread.as_raw()) };
+        if prev_suspend_count == u32::MAX {
+            let err = std::io::Error::last_os_error();
+            return Err(LauncherError::new(
+                ErrorCode::Win32ApiError,
+                "Failed to resume launched process thread",
+            )
+            .with_detail(err.to_string()));
+        }
+        self.armed = false;
+        Ok(())
+    }
+}
+
+impl Drop for SuspendedProcessGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            // SAFETY: `self.process` is a valid live process handle owned by `self`.
+            let _ = unsafe {
+                windows::Win32::System::Threading::TerminateProcess(self.process.as_raw(), 1)
+            };
         }
     }
 }
@@ -370,5 +418,102 @@ mod tests {
         assert!(!replacement.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suspended_process_guard_terminates_on_drop_and_resumes_cleanly() {
+        use super::{OwnedHandle, SuspendedProcessGuard, to_wide_null};
+        use std::ffi::OsStr;
+        use windows::Win32::Foundation::{
+            DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, STILL_ACTIVE, WAIT_OBJECT_0,
+        };
+        use windows::Win32::System::Threading::{
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW, GetCurrentProcess,
+            GetExitCodeProcess, PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess,
+            WaitForSingleObject,
+        };
+        use windows::core::{PCWSTR, PWSTR};
+
+        struct ProcessCleanup(HANDLE);
+        impl Drop for ProcessCleanup {
+            fn drop(&mut self) {
+                // SAFETY: Best-effort test cleanup handle.
+                unsafe {
+                    let _ = TerminateProcess(self.0, 1);
+                }
+            }
+        }
+
+        let spawn_suspended = || -> (SuspendedProcessGuard, OwnedHandle) {
+            let comspec = std::env::var_os("COMSPEC")
+                .unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows\System32\cmd.exe"));
+            let app_w = to_wide_null(&comspec).expect("comspec wide");
+            let mut cmd_w = to_wide_null(OsStr::new("cmd.exe /c exit 0")).expect("cmd wide");
+            let si = STARTUPINFOW {
+                cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+                ..Default::default()
+            };
+            let mut pi = PROCESS_INFORMATION::default();
+            // SAFETY: Valid NUL-terminated application and mutable command line buffers.
+            unsafe {
+                CreateProcessW(
+                    PCWSTR(app_w.as_ptr()),
+                    Some(PWSTR(cmd_w.as_mut_ptr())),
+                    None,
+                    None,
+                    false,
+                    CREATE_SUSPENDED | CREATE_NO_WINDOW,
+                    None,
+                    None,
+                    &si,
+                    &mut pi,
+                )
+            }
+            .expect("CreateProcessW suspended");
+
+            let process = OwnedHandle::new(pi.hProcess).expect("process handle");
+            let thread = OwnedHandle::new(pi.hThread).expect("thread handle");
+            let mut dup_raw = HANDLE::default();
+            // SAFETY: Duplicating live process handle within current process.
+            unsafe {
+                let current = GetCurrentProcess();
+                DuplicateHandle(
+                    current,
+                    process.as_raw(),
+                    current,
+                    &mut dup_raw,
+                    0,
+                    false,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            }
+            .expect("DuplicateHandle");
+            let dup = OwnedHandle::new(dup_raw).expect("dup handle");
+            (SuspendedProcessGuard::new(process, thread), dup)
+        };
+
+        // 1. Drop while armed must terminate and exit non-STILL_ACTIVE.
+        let (guard, dup) = spawn_suspended();
+        let _cleanup = ProcessCleanup(dup.as_raw());
+        drop(guard);
+        // SAFETY: Waiting on valid duplicated process handle.
+        let wait = unsafe { WaitForSingleObject(dup.as_raw(), 5000) };
+        assert_eq!(wait, WAIT_OBJECT_0, "process must terminate on guard drop");
+        let mut exit_code: u32 = 0;
+        // SAFETY: Querying exit code on terminated process handle.
+        unsafe { GetExitCodeProcess(dup.as_raw(), &mut exit_code) }.expect("GetExitCodeProcess");
+        assert_ne!(exit_code, STILL_ACTIVE.0 as u32);
+
+        // 2. resume() must allow process to run to completion with exit code 0.
+        let (guard2, dup2) = spawn_suspended();
+        let _cleanup2 = ProcessCleanup(dup2.as_raw());
+        guard2.resume().expect("resume suspended process");
+        // SAFETY: Waiting on valid duplicated process handle.
+        let wait2 = unsafe { WaitForSingleObject(dup2.as_raw(), 5000) };
+        assert_eq!(wait2, WAIT_OBJECT_0, "resumed process must exit");
+        let mut exit_code2: u32 = 1;
+        // SAFETY: Querying exit code on exited process handle.
+        unsafe { GetExitCodeProcess(dup2.as_raw(), &mut exit_code2) }.expect("GetExitCodeProcess");
+        assert_eq!(exit_code2, 0);
     }
 }

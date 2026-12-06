@@ -1,8 +1,10 @@
 pub mod config_ini;
 pub mod dto;
 pub mod error;
+pub mod firewall;
 pub mod game_detect;
 pub mod graphics;
+pub mod launch;
 pub mod settings;
 pub mod win32_raii;
 
@@ -212,6 +214,15 @@ pub(crate) fn validate_absolute_local_dir(raw: &str) -> Result<PathBuf, Launcher
     Ok(strip_verbatim_drive_prefix(&canonical))
 }
 
+pub(crate) fn require_pinned_game_dir(state: &AppState) -> Result<PathBuf, LauncherError> {
+    state.snapshot()?.game_dir.ok_or_else(|| {
+        LauncherError::new(
+            ErrorCode::GameNotFound,
+            "Game directory is not pinned; detect or set game directory first",
+        )
+    })
+}
+
 fn resolve_or_pin_config_path(state: &AppState) -> Result<PathBuf, LauncherError> {
     resolve_or_pin_config_path_with(state, game_detect::default_wrc4_config_path)
 }
@@ -299,6 +310,10 @@ pub fn run() {
             graphics::save_dxvk_config,
             graphics::import_dgvoodoo2,
             graphics::remove_d3d9_wrapper,
+            firewall::query_firewall_status,
+            firewall::apply_firewall_rules,
+            launch::probe_cpu_topology,
+            launch::launch_wrc4,
         ])
         .run(tauri::generate_context!())
     {

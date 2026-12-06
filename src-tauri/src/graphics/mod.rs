@@ -43,15 +43,6 @@ pub struct WrapperManifest {
     pub has_dgvoodoo_conf: bool,
 }
 
-fn require_pinned_game_dir(state: &AppState) -> Result<PathBuf, LauncherError> {
-    state.snapshot()?.game_dir.ok_or_else(|| {
-        LauncherError::new(
-            ErrorCode::GameNotFound,
-            "Game directory is not pinned; detect or set game directory first",
-        )
-    })
-}
-
 fn validate_absolute_local_file(raw: &str) -> Result<PathBuf, LauncherError> {
     if raw.trim().is_empty() || raw.chars().any(char::is_control) {
         return Err(LauncherError::new(
@@ -374,7 +365,7 @@ pub(crate) fn install_dxvk_from_entry<F>(
 where
     F: FnOnce(&str) -> Result<Vec<u8>, LauncherError>,
 {
-    let game_dir = require_pinned_game_dir(state)?;
+    let game_dir = crate::require_pinned_game_dir(state)?;
     validate_dxvk_settings(&settings)?;
 
     let d3d9_target = game_dir.join("d3d9.dll");
@@ -453,7 +444,7 @@ pub fn save_dxvk_config_with(
     settings: DxvkSettings,
     settings_path: &Path,
 ) -> Result<(), LauncherError> {
-    let game_dir = require_pinned_game_dir(state)?;
+    let game_dir = crate::require_pinned_game_dir(state)?;
     let conf_text = render_dxvk_conf(&settings)?;
     write_bytes_atomic(
         &game_dir.join("dxvk.conf"),
@@ -471,7 +462,7 @@ pub fn import_dgvoodoo2_with(
     replace_existing: bool,
     vulkan_probe: vulkan::VulkanProbeResult,
 ) -> Result<GraphicsStatus, LauncherError> {
-    let game_dir = require_pinned_game_dir(state)?;
+    let game_dir = crate::require_pinned_game_dir(state)?;
     let validated_dll = validate_absolute_local_file(dll_path)?;
     let validated_conf = conf_path
         .map(str::trim)
@@ -561,7 +552,7 @@ pub fn remove_d3d9_wrapper_with(
     confirm_unknown: bool,
     vulkan_probe: vulkan::VulkanProbeResult,
 ) -> Result<GraphicsStatus, LauncherError> {
-    let game_dir = require_pinned_game_dir(state)?;
+    let game_dir = crate::require_pinned_game_dir(state)?;
     let (active, _) = detect_active_wrapper(&game_dir);
     let d3d9_path = game_dir.join("d3d9.dll");
 
