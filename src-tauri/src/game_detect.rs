@@ -889,7 +889,12 @@ mod tests {
         assert_eq!(status.game_dir_source, GameDirSource::RegistryVdf);
         assert_eq!(
             status.game_dir.as_deref(),
-            Some(game_dir.to_string_lossy().as_ref())
+            Some(
+                validate_game_dir(&game_dir)
+                    .expect("canonical")
+                    .to_string_lossy()
+                    .as_ref()
+            )
         );
         assert!(status.steam_running);
         assert!(!status.config_exists);
@@ -968,7 +973,12 @@ mod tests {
         assert_eq!(saved.game_dir_source, GameDirSource::Manual);
         assert_eq!(
             saved.game_dir.as_deref(),
-            Some(game_dir.to_string_lossy().as_ref())
+            Some(
+                validate_game_dir(&game_dir)
+                    .expect("canonical")
+                    .to_string_lossy()
+                    .as_ref()
+            )
         );
 
         let detected = detect_environment_with(&probe).expect("detect after manual");

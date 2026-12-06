@@ -611,8 +611,9 @@ pub(crate) fn get_staging_status_with(
     catalog: &[MixFileSpec],
 ) -> Result<StagingStatus, LauncherError> {
     let allowlist = parse_allowlisted_mix_files(game_dir, catalog)?;
-    let (_, staging_dir, backup_dir, manifest_path) = meta_dirs(game_dir);
-    let manifest = load_or_default_manifest(game_dir, &staging_dir, &backup_dir, &manifest_path)?;
+    let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
+    let (_, staging_dir, backup_dir, manifest_path) = meta_dirs(&game_dir);
+    let manifest = load_or_default_manifest(&game_dir, &staging_dir, &backup_dir, &manifest_path)?;
     Ok(to_staging_status(
         &staging_dir,
         &backup_dir,
@@ -641,11 +642,12 @@ where
     }
 
     let (allowlist, spec) = resolve_allowlisted_spec(game_dir, target_relative_path, catalog)?;
+    let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
     let mod_source = crate::validate_absolute_local_file(mod_source_path)?;
 
-    let (meta_dir, staging_dir, backup_dir, manifest_path) = meta_dirs(game_dir);
+    let (meta_dir, staging_dir, backup_dir, manifest_path) = meta_dirs(&game_dir);
     let mut manifest =
-        load_or_default_manifest(game_dir, &staging_dir, &backup_dir, &manifest_path)?;
+        load_or_default_manifest(&game_dir, &staging_dir, &backup_dir, &manifest_path)?;
 
     let target = game_dir.join(spec.relative_path);
     let staging_file = staging_dir.join(spec.relative_path);
@@ -803,9 +805,10 @@ where
     }
 
     let (allowlist, spec) = resolve_allowlisted_spec(game_dir, target_relative_path, catalog)?;
-    let (_, staging_dir, backup_dir, manifest_path) = meta_dirs(game_dir);
+    let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
+    let (_, staging_dir, backup_dir, manifest_path) = meta_dirs(&game_dir);
     let mut manifest =
-        load_or_default_manifest(game_dir, &staging_dir, &backup_dir, &manifest_path)?;
+        load_or_default_manifest(&game_dir, &staging_dir, &backup_dir, &manifest_path)?;
 
     let backup_rel_path = format!("{}.vanilla", spec.relative_path);
     let backup_path = backup_dir.join(&backup_rel_path);
@@ -1550,5 +1553,59 @@ mod tests {
             1,
             "manifest must not be cleared when staging file removal fails"
         );
+    }
+
+    #[test]
+    fn staging_canonicalizes_game_dir_with_parent_component_for_conflict_checks() {
+        let dir = TempDirGuard::new("parent_dir_canon");
+        let sub = dir.path().join("sub");
+        fs::create_dir_all(&sub).expect("create sub dir");
+        let non_canonical_game_dir = sub.join("..");
+
+        let vanilla_bytes = b"vanilla-data-mix";
+        let catalog = [MixFileSpec {
+            relative_path: "Data.mix",
+            vanilla_sha256: Box::leak(sha256_hex(vanilla_bytes).into_boxed_str()),
+        }];
+        write_test_file(&dir.path().join("MIXFILES.LST"), b"Data.mix\n");
+        let target = dir.path().join("Data.mix");
+        write_test_file(&target, vanilla_bytes);
+        let backup = dir
+            .path()
+            .join("_wrc4_launcher")
+            .join("vanilla_backup")
+            .join("Data.mix.vanilla");
+        write_test_file(&backup, vanilla_bytes);
+
+        let target_err = stage_mod_file_with(
+            &non_canonical_game_dir,
+            "Data.mix",
+            &target.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect_err("self-target Data.mix must fail even when game_dir has ParentDir");
+        assert_eq!(target_err.code, ErrorCode::StagingConflict);
+
+        let backup_err = stage_mod_file_with(
+            &non_canonical_game_dir,
+            "Data.mix",
+            &backup.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect_err("backup inside _wrc4_launcher must fail even when game_dir has ParentDir");
+        assert_eq!(backup_err.code, ErrorCode::StagingConflict);
+
+        let status = get_staging_status_with(&non_canonical_game_dir, &catalog)
+            .expect("get_staging_status_with accepts ParentDir game_dir");
+        assert_eq!(status.allowlisted_targets, vec!["Data.mix".to_string()]);
+
+        let restored =
+            restore_vanilla_file_with(&non_canonical_game_dir, "Data.mix", &catalog, || Ok(false))
+                .expect("restore_vanilla_file_with accepts ParentDir game_dir");
+        assert!(restored.entries.is_empty());
     }
 }
