@@ -31,11 +31,6 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
-      - name: Install cargo-binstall
-        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2
-        with:
-          tool: cargo-binstall
-
       - name: Check formatting
         run: cargo fmt --check
 
@@ -48,11 +43,8 @@ jobs:
       - name: Check frontend syntax
         run: node --check src/main.js
 
-      - name: Install Tauri CLI
-        run: cargo binstall tauri-cli@2.13.0 -y --locked
-
-      - name: Build NSIS installer
-        run: cargo tauri build --bundles nsis -- --locked
+      - name: Build release binary
+        run: cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol
 
       - name: Stage release artifacts
         env:
@@ -72,14 +64,6 @@ jobs:
             Remove-Item -Recurse -Force $stageDir
           }
           New-Item -ItemType Directory -Path $stageDir | Out-Null
-
-          $nsisInstallers = Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*-setup.exe'
-          if (-not $nsisInstallers) {
-            throw 'No NSIS setup executable found in target/release/bundle/nsis'
-          }
-          foreach ($installer in $nsisInstallers) {
-            Copy-Item -Path $installer.FullName -Destination $stageDir
-          }
 
           $portableDir = Join-Path $stageDir 'portable-staging'
           New-Item -ItemType Directory -Path $portableDir | Out-Null

@@ -18,7 +18,7 @@ Getting *WRC 4* to run properly on Windows 10/11 usually means fighting `Config.
 ## Requirements
 
 - **OS**: Windows 10 or Windows 11 (64-bit `x86_64`)
-- **Runtime**: Microsoft Edge WebView2 Runtime (embedded bootstrapper is included in the NSIS installer)
+- **Runtime**: Microsoft Edge WebView2 Runtime (preinstalled on Windows 10/11, or available via Microsoft's installer if missing)
 - **Game**: Steam edition of *WRC 4* (AppID `256330`); `.MIX` mod staging requires vanilla files matching Steam Build `206910`
 - **Optional for DXVK**: GPU driver supporting Vulkan `1.3` (for DXVK `v2.7.1`) or Vulkan `1.4+` (for DXVK `v3.2`), plus internet access to download pinned release archives from GitHub
 
@@ -28,8 +28,7 @@ Getting *WRC 4* to run properly on Windows 10/11 usually means fighting `Config.
 
 Download a release from the [GitHub Releases](https://github.com/afif25fradana/WRC4-Launcher/releases) page:
 
-- **Installer (`*-setup.exe`)**: Per-user Windows NSIS installer (`currentUser` mode) with an embedded Edge WebView2 bootstrapper.
-- **Portable archive (`wrc4-launcher-v<version>-windows-x86_64-portable.zip`)**: Contains `wrc4-launcher.exe`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`. Requires Edge WebView2 Runtime already installed on the system.
+- **Portable archive (`wrc4-launcher-v<version>-windows-x86_64-portable.zip`)**: Contains `wrc4-launcher.exe`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`. Requires Microsoft Edge WebView2 Runtime on the system (preinstalled on Windows 10/11, or available via Microsoft's installer).
 
 Verify the downloaded file against `SHA256SUMS.txt` in PowerShell before running it:
 
@@ -49,12 +48,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 node --check src/main.js
 
-# Build NSIS installer and release executable
-cargo binstall tauri-cli@2.13.0 -y --locked
-cargo tauri build --bundles nsis -- --locked
+# Build release executable
+cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol
 ```
 
-Output binaries are written to `target\release\wrc4-launcher.exe` and `target\release\bundle\nsis\*-setup.exe`.
+The release executable is written to `target\release\wrc4-launcher.exe`.
 
 ## Usage Walkthrough
 

@@ -1,6 +1,6 @@
 # WRC 4 Launcher — Technical Architecture & Invariants
 
-Implementation reference for `WRC4-Launcher` at repository commit `8452f84`. Cargo and Tauri manifests carry `version = "0.1.0"`, and release tags (`v<version>`) set the versioned archive names in CI.
+Implementation reference for `WRC4-Launcher` (`v0.1.1`). Cargo and Tauri manifests carry `version = "0.1.1"`, and release tags (`v<version>`) set the versioned archive names in CI.
 
 ---
 
@@ -10,7 +10,7 @@ Implementation reference for `WRC4-Launcher` at repository commit `8452f84`. Car
 
 - **Desktop shell**: `tauri = "2.13.0"` (`tauri-build = "2.8.0"`, `tauri-plugin-dialog = "2.9.0"`), serving static assets directly from `../src` (`build.frontendDist: "../src"`, `app.withGlobalTauri: true`) with no Node.js runtime dependency or frontend bundler.
 - **Window geometry**: Main window (`label: "main"`, title `"WRC 4 Launcher"`) opens at `960x720` with `minWidth: 820`, `minHeight: 600`, `resizable: true`.
-- **Installer & resources**: `bundle.targets = ["nsis"]`, `webviewInstallMode.type = "embedBootstrapper"`, `nsis.installMode = "currentUser"`. Bundle `resources` copy `LICENSE` and `THIRD_PARTY_NOTICES.md` alongside the executable.
+- **Packaging & resources**: Portable-only configuration with `bundle.active: false` (retaining `publisher`, `copyright`, and `icon`, without NSIS or `webviewInstallMode`). `.github/workflows/release.yml` stages `LICENSE` and `THIRD_PARTY_NOTICES.md` alongside `wrc4-launcher.exe` inside the portable archive.
 - **Release startup fallback**: Release builds set `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` (`src-tauri/src/main.rs`) and catch `tauri::Builder::run` failures in `src-tauri/src/lib.rs`. On failure, the app displays a Win32 `MessageBoxW` (`"WRC 4 Launcher — Startup Error"`) asking the user to check Microsoft Edge WebView2 Runtime and exits with status `1`.
 
 ### Rust Toolchain, Dependencies & RAII (`Cargo.toml`, `src-tauri/src/win32_raii.rs`)
@@ -183,12 +183,10 @@ node --check src/main.js
 Triggered on `v*` tags or `workflow_dispatch`:
 
 ```powershell
-cargo binstall tauri-cli@2.13.0 -y --locked
-cargo tauri build --bundles nsis -- --locked
+cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol
 ```
 
-The workflow stages three artifacts into `dist-release\` (using tag version `v<version>` on tagged runs, or `tauri.conf.json` `version` on manual dispatch):
+The workflow stages two artifacts into `dist-release\` (using tag version `v<version>` on tagged runs, or `tauri.conf.json` `version` on manual dispatch):
 
-1. NSIS installer: `target\release\bundle\nsis\*-setup.exe`
-2. Portable archive: `wrc4-launcher-v<version>-windows-x86_64-portable.zip` containing `wrc4-launcher.exe`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`
-3. Checksums: `SHA256SUMS.txt` (UTF-8 without BOM, sorted by filename, lowercase `<sha256>  <filename>`)
+1. Portable archive: `wrc4-launcher-v<version>-windows-x86_64-portable.zip` containing `wrc4-launcher.exe`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`
+2. Checksums: `SHA256SUMS.txt` (UTF-8 without BOM, sorted by filename, lowercase `<sha256>  <filename>`)
