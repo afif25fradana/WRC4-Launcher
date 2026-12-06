@@ -1,0 +1,109 @@
+# WRC 4 Launcher
+
+Windows pre-flight configurator, graphics wrapper manager, `.MIX` mod staging tool, and Steam launch wrapper for *WRC 4: FIA World Rally Championship* (Steam AppID `256330`).
+
+A static HTML/CSS/JS + Rust desktop app built with Tauri 2 and Microsoft Edge WebView2. It runs `WRC4.exe` at standard user integrity (`asInvoker`) so Steamworks initializes, isolates elevated Windows Firewall changes, and protects `Config.ini` and vanilla `.MIX` archives from destructive edits.
+
+## Why It Exists and Scope
+
+Running *WRC 4* on Windows 10/11 systems comes with recurring setup hurdles: the game resetting `Config.ini` back to `800x600`, Direct3D 9 compatibility issues on modern GPUs, RakNet UDP connection attempts on launch, hybrid CPU scheduling quirks, and manual `.MIX` file swaps without clean backups.
+
+This launcher handles those tasks for Windows 10/11 (`x86_64`) Steam installs:
+
+- **Included**: Steam library discovery, `Config.ini` editor with one-time backup and Read-Only protection, Vulkan probe + SHA-256-verified DXVK (`v3.2` / `v2.7.1`) or local 32-bit dgVoodoo2 import, UAC-isolated outbound Windows Firewall rule, hybrid CPU P-core affinity launch options, and allowlisted `.MIX` mod staging.
+- **Out of scope**: Non-Windows platforms, non-Steam or modified `.MIX` baselines outside Steam Build `206910`, and bypassing *WRC 4*'s built-in `ShowConfigurationDialog` (which still opens on launch in this release).
+
+## Requirements
+
+- **OS**: Windows 10 or Windows 11 (64-bit `x86_64`)
+- **Runtime**: Microsoft Edge WebView2 Runtime (embedded bootstrapper is included in the NSIS installer)
+- **Game**: Steam edition of *WRC 4* (AppID `256330`); `.MIX` mod staging requires vanilla files matching Steam Build `206910`
+- **Optional for DXVK**: GPU driver supporting Vulkan `1.3` (for DXVK `v2.7.1`) or Vulkan `1.4+` (for DXVK `v3.2`), plus internet access to download pinned release archives from GitHub
+
+## Installation
+
+### Prebuilt Windows Releases
+
+Download a release from the [GitHub Releases](https://github.com/afif25fradana/WRC4-Launcher/releases) page:
+
+- **Installer (`*-setup.exe`)**: Per-user Windows NSIS installer (`currentUser` mode) with an embedded Edge WebView2 bootstrapper.
+- **Portable archive (`wrc4-launcher-v<version>-windows-x86_64-portable.zip`)**: Contains `wrc4-launcher.exe`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`. Requires Edge WebView2 Runtime already installed on the system.
+
+Verify the downloaded file against `SHA256SUMS.txt` in PowerShell before running it:
+
+```powershell
+Get-FileHash .\wrc4-launcher-v<version>-windows-x86_64-portable.zip -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+### Building from Source
+
+Requires Windows with the MSVC build tools, Rust `1.94` or newer (`edition = "2024"`), and `node` if running the frontend syntax check. No `package.json` or Node bundler is used.
+
+```powershell
+# Run checks
+cargo fmt --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+node --check src/main.js
+
+# Build NSIS installer and release executable
+cargo binstall tauri-cli@2.13.0 -y --locked
+cargo tauri build --bundles nsis -- --locked
+```
+
+Output binaries are written to `target\release\wrc4-launcher.exe` and `target\release\bundle\nsis\*-setup.exe`.
+
+## Usage Walkthrough
+
+The window opens with a persistent left navigation rail (`01` through `04`) and a bottom launch dock showing Steam status, active `d3d9.dll` wrapper status, and the **Launch WRC 4** button.
+
+### 01 Pre-Flight
+
+- **Game installation and Steam**: Auto-detects the WRC 4 folder from the Windows Registry (`HKCU\Software\Valve\Steam\SteamPath`, `HKLM\...\InstallPath`) and Steam `libraryfolders.vdf` / `appmanifest_256330.acf`. Use **Browse folder...** to pin a custom location containing `WRC4.exe` and `MIXFILES.LST`.
+- **System readiness**: Summarizes `Config.ini`, `Graphics`, `Firewall`, and `Mod Staging` states with direct jump buttons to each tab.
+- **Outbound firewall (RakNet UDP block)**: Toggles the Windows Firewall outbound block rule `WRC4-Launcher Outbound Block (WRC4.exe)` via a UAC prompt.
+- **CPU scheduling and launch affinity**: Inspects processor topology. Hybrid CPUs (P-cores + E-cores) default to **Soft P-core preference** (`SetProcessDefaultCpuSets`), with an optional **Hard P-core cap** (`SetProcessAffinityMask`) on single-group systems up to 64 logical CPUs. Uniform CPUs use **Windows default**.
+
+### 02 Display & Config
+
+- Reads and writes `%APPDATA%\Milestone\WRC4\Config.ini` using UTF-8 without BOM and CRLF line endings, preserving comments and unrecognized keys.
+- Covers `LanguageID`, `DeviceID`, `Width`, `Height`, `RefreshRate`, `MultisampleQuality`, `WideScreen`, `Windowed`, `TripleMonitor`, `VSync`, and audio (`DeviceID`, `Voices`, `Mute`, `Speakers`).
+- On the first save over an existing `Config.ini`, copies the original file to `Config.ini.bak` once and never overwrites that baseline.
+- **Protect Config.ini (Read-Only)**: Sets the Windows Read-Only attribute on `Config.ini` after saving so the game cannot reset custom resolution or refresh rate values.
+
+### 03 Graphics
+
+- **Vulkan probe**: Loads `vulkan-1.dll` from `System32` to inspect hardware GPU support and recommend **DXVK v3.2** (Vulkan `1.4+`) or **DXVK v2.7.1** (Vulkan `1.3`).
+- **DXVK installer and `dxvk.conf`**: Downloads the selected DXVK `.tar.gz` over HTTPS, verifies the tarball SHA-256 before extraction, extracts `x32/d3d9.dll` into the game folder, and writes `dxvk.conf` (`d3d9.maxFrameRate`, `d3d9.presentInterval`, `d3d9.dpiAware`, `dxvk.allowFse`, `dxvk.enableGraphicsPipelineLibrary`).
+- **dgVoodoo2 local x86 import**: Lets you pick a local 32-bit (`x86`) `d3d9.dll` and optional `dgVoodoo.conf` when Vulkan is unavailable or older than `1.3`.
+- **Mutual exclusion and cleanup**: Installing one wrapper removes the other's config file (`dxvk.conf` vs `dgVoodoo.conf`) and tracks the active DLL hash in `_wrc4_launcher\wrapper_manifest.json`. Removing DXVK also cleans up top-level `*.dxvk-cache` files; removing an unrecognized external `d3d9.dll` backs it up to `_wrc4_launcher\unknown_d3d9.dll.bak` first.
+
+### 04 Mod Staging
+
+- Intersects `<game_dir>\MIXFILES.LST` against 29 allowlisted Steam Build `206910` `.mix` files (`16` root archives and `13` `Tracks\*.mix` archives), with search and `All` / `Staged` / `Root` / `Tracks` filters.
+- On first stage of a target, verifies the live game file against its pinned vanilla SHA-256 and copies it to `_wrc4_launcher\vanilla_backup\<target>.vanilla`.
+- Stages the mod file under `_wrc4_launcher\staging\` and deploys it to the game folder via NTFS hardlink (falling back to file copy across volumes or on exFAT).
+- **Restore vanilla** uses an inline two-step confirmation, verifies the `.vanilla` backup SHA-256, copies the vanilla archive back atomically, and removes the staged copy.
+
+### Launching
+
+Start Steam and sign in before clicking **Launch WRC 4**. The launcher checks for a live `steam.exe` session (`ActiveUser > 0`), starts `WRC4.exe` at normal user integrity with `SteamAppId=256330` and `SteamGameId=256330` in its environment, applies the selected CPU affinity while suspended, and resumes the game.
+
+## Troubleshooting
+
+- **Steam Cloud overwrites `Config.ini`**: The launcher checks `<steam_root>\userdata\<account_id>\256330\remotecache.vdf` and `localconfig.vdf` and warns if Steam Cloud is active for WRC 4. Disable Steam Cloud for WRC 4 in Steam Properties if saved display settings revert on launch.
+- **`CANNOTSAVECONFIG` or Read-Only `Config.ini`**: Marking `Config.ini` Read-Only keeps WRC 4 from resetting unsupported resolutions, which triggers `CANNOTSAVECONFIG` if you try to save settings inside the game. Uncheck **Protect Config.ini (Read-Only)** in **02 Display & Config** when you want WRC 4 itself to save changes.
+- **Stock `ShowConfigurationDialog` appears on launch**: *WRC 4* always shows its built-in configuration window before starting the main game in this release. Confirm your settings in the launcher first, protect `Config.ini` as Read-Only if needed, and proceed past the stock dialog.
+- **Windows SmartScreen, antivirus, or UAC firewall prompts**: Release builds are not Authenticode-signed, so SmartScreen or antivirus tools may prompt on first run or when writing `d3d9.dll`; compare your download against `SHA256SUMS.txt` first. Enabling or removing the outbound firewall rule triggers a standard Windows UAC prompt because modifying Windows Firewall requires administrator privileges, whereas `WRC4.exe` itself stays non-elevated.
+- **Vulkan older than `1.3` or unavailable**: DXVK `v2.7.1` requires Vulkan `1.3` and `v3.2` requires Vulkan `1.4+` (older DXVK `v1.10.3` builds are not offered). On GPUs without Vulkan `1.3+`, use **dgVoodoo2 local x86 import** or remove wrappers to run native Direct3D 9.
+- **Black screen or crash with DXVK and Steam Overlay**: When DXVK is active, the **03 Graphics** tab displays a Steam Overlay advisory. Disable the Steam Overlay in WRC 4's Steam Properties if startup fails with a black screen or crash.
+
+## Architecture & Technical Details
+
+See [TECHNICAL.md](TECHNICAL.md) for the IPC contract, Win32/COM architecture, RAII guards, cryptographic verification rules, and CI/release workflow details.
+
+## License & Third-Party Notices
+
+- Project license: [MIT](LICENSE)
+- Third-party dependency notices (including MPL-2.0 source-availability notices for transitive crates): [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
