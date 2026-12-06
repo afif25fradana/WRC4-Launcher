@@ -105,18 +105,19 @@ pub fn is_file_read_only(path: &Path) -> Result<bool, LauncherError> {
     Ok((attrs & FILE_ATTRIBUTE_READONLY.0) != 0)
 }
 
-pub fn replace_file_atomic(target: &Path, replacement: &Path) -> Result<(), LauncherError> {
+pub fn replace_file_atomic_with_code(
+    target: &Path,
+    replacement: &Path,
+    error_code: ErrorCode,
+) -> Result<(), LauncherError> {
     if !target.exists() {
         return std::fs::rename(replacement, target).map_err(|err| {
-            LauncherError::new(
-                ErrorCode::ConfigWriteFailed,
-                "Failed to move replacement file into place",
-            )
-            .with_detail(format!(
-                "{} -> {}: {err}",
-                replacement.display(),
-                target.display()
-            ))
+            LauncherError::new(error_code, "Failed to move replacement file into place")
+                .with_detail(format!(
+                    "{} -> {}: {err}",
+                    replacement.display(),
+                    target.display()
+                ))
         });
     }
 
@@ -134,16 +135,14 @@ pub fn replace_file_atomic(target: &Path, replacement: &Path) -> Result<(), Laun
         )
     }
     .map_err(|err| {
-        LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "Failed to atomically replace target file",
+        LauncherError::new(error_code, "Failed to atomically replace target file").with_detail(
+            format!("{} -> {}: {err}", replacement.display(), target.display()),
         )
-        .with_detail(format!(
-            "{} -> {}: {err}",
-            replacement.display(),
-            target.display()
-        ))
     })
+}
+
+pub fn replace_file_atomic(target: &Path, replacement: &Path) -> Result<(), LauncherError> {
+    replace_file_atomic_with_code(target, replacement, ErrorCode::ConfigWriteFailed)
 }
 
 #[derive(Debug)]
@@ -331,6 +330,44 @@ mod tests {
             guard.disarm();
         }
         assert!(p2.exists(), "disarmed temp file must remain");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_file_atomic_with_code_uses_specified_error_code_on_failure_and_replaces_on_success()
+    {
+        use super::replace_file_atomic_with_code;
+        use crate::error::ErrorCode;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wrc4_win32_replace_code_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let target = dir.join("target.bin");
+        let missing_replacement = dir.join("missing.tmp");
+        let err = replace_file_atomic_with_code(
+            &target,
+            &missing_replacement,
+            ErrorCode::StagingIoFailed,
+        )
+        .expect_err("missing replacement must fail");
+        assert_eq!(err.code, ErrorCode::StagingIoFailed);
+
+        std::fs::write(&target, b"old").expect("write target");
+        let replacement = dir.join("new.tmp");
+        std::fs::write(&replacement, b"new").expect("write replacement");
+        replace_file_atomic_with_code(&target, &replacement, ErrorCode::StagingIoFailed)
+            .expect("replace existing target");
+        assert_eq!(std::fs::read(&target).expect("read target"), b"new");
+        assert!(!replacement.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

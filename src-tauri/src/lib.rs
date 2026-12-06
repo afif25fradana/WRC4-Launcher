@@ -2,6 +2,7 @@ pub mod config_ini;
 pub mod dto;
 pub mod error;
 pub mod game_detect;
+pub mod graphics;
 pub mod settings;
 pub mod win32_raii;
 
@@ -293,6 +294,11 @@ pub fn run() {
             set_manual_game_dir,
             read_config_ini,
             write_config_ini,
+            graphics::probe_graphics_status,
+            graphics::install_dxvk,
+            graphics::save_dxvk_config,
+            graphics::import_dgvoodoo2,
+            graphics::remove_d3d9_wrapper,
         ])
         .run(tauri::generate_context!())
     {
