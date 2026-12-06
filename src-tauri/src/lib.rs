@@ -1,11 +1,14 @@
+pub mod config_ini;
 pub mod dto;
 pub mod error;
+pub mod game_detect;
 pub mod settings;
 pub mod win32_raii;
 
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::RwLock;
 
+use crate::dto::{ConfigSaveResult, EnvironmentStatus, Wrc4Config};
 use crate::error::{ErrorCode, LauncherError};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -179,10 +182,118 @@ pub fn validate_relative_path(raw: &str) -> Result<PathBuf, LauncherError> {
     Ok(normalized)
 }
 
+pub(crate) fn strip_verbatim_drive_prefix(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if is_verbatim_local_drive_prefix(&raw) {
+        PathBuf::from(&raw[4..])
+    } else {
+        path.to_path_buf()
+    }
+}
+
+pub(crate) fn validate_absolute_local_dir(raw: &str) -> Result<PathBuf, LauncherError> {
+    if raw.trim().is_empty() || raw.chars().any(char::is_control) {
+        return Err(LauncherError::new(
+            ErrorCode::InvalidGameDir,
+            "Path must not be empty or contain control characters",
+        ));
+    }
+    let candidate = Path::new(raw);
+    reject_unc_path(candidate)?;
+    if !candidate.is_absolute() {
+        return Err(LauncherError::new(
+            ErrorCode::InvalidGameDir,
+            "Game directory must be an absolute local path",
+        )
+        .with_detail(raw.to_string()));
+    }
+    let canonical = canonicalize_local_path(raw)?;
+    Ok(strip_verbatim_drive_prefix(&canonical))
+}
+
+fn resolve_or_pin_config_path(state: &AppState) -> Result<PathBuf, LauncherError> {
+    resolve_or_pin_config_path_with(state, game_detect::default_wrc4_config_path)
+}
+
+pub(crate) fn resolve_or_pin_config_path_with<F>(
+    state: &AppState,
+    fallback_fn: F,
+) -> Result<PathBuf, LauncherError>
+where
+    F: FnOnce() -> Result<PathBuf, LauncherError>,
+{
+    if let Some(config_path) = state.snapshot()?.config_path {
+        return Ok(config_path);
+    }
+    let config_path = fallback_fn()?;
+    state.set_config_path(config_path.clone())?;
+    Ok(config_path)
+}
+
+fn live_environment_probe() -> Result<game_detect::EnvironmentProbe, LauncherError> {
+    Ok(game_detect::EnvironmentProbe {
+        steam_root: game_detect::read_steam_root_from_registry(),
+        config_path: game_detect::default_wrc4_config_path()?,
+        settings_path: settings::default_settings_path()?,
+        steam_running: game_detect::is_steam_process_running(),
+    })
+}
+
+#[tauri::command]
+fn detect_environment(
+    state: tauri::State<'_, AppState>,
+) -> Result<EnvironmentStatus, LauncherError> {
+    let probe = live_environment_probe()?;
+    let status = game_detect::detect_environment_with(&probe)?;
+    state.pin_paths(
+        status.game_dir.as_deref().map(PathBuf::from),
+        Some(PathBuf::from(&status.config_path)),
+    )?;
+    Ok(status)
+}
+
+#[tauri::command]
+fn set_manual_game_dir(
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<EnvironmentStatus, LauncherError> {
+    let probe = live_environment_probe()?;
+    let status = game_detect::set_manual_game_dir_with(&path, &probe)?;
+    state.pin_paths(
+        status.game_dir.as_deref().map(PathBuf::from),
+        Some(PathBuf::from(&status.config_path)),
+    )?;
+    Ok(status)
+}
+
+#[tauri::command]
+fn read_config_ini(state: tauri::State<'_, AppState>) -> Result<Wrc4Config, LauncherError> {
+    let config_path = resolve_or_pin_config_path(&state)?;
+    config_ini::read_config_ini_at(&config_path)
+}
+
+#[tauri::command]
+fn write_config_ini(
+    config: Wrc4Config,
+    is_read_only: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<ConfigSaveResult, LauncherError> {
+    let config_path = resolve_or_pin_config_path(&state)?;
+    let steam_root = game_detect::read_steam_root_from_registry();
+    let cloud_warning = game_detect::steam_cloud_warning_for_root(steam_root.as_deref());
+    config_ini::write_config_ini_at(&config_path, &config, is_read_only, cloud_warning)
+}
+
 pub fn run() {
     if let Err(err) = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::new())
+        .invoke_handler(tauri::generate_handler![
+            detect_environment,
+            set_manual_game_dir,
+            read_config_ini,
+            write_config_ini,
+        ])
         .run(tauri::generate_context!())
     {
         eprintln!("error while running WRC4-Launcher: {err}");
@@ -305,5 +416,55 @@ mod tests {
             state.snapshot().expect("snapshot after update").game_dir,
             Some(updated_game)
         );
+    }
+
+    #[test]
+    fn validate_absolute_local_dir_rejects_relative_and_unc_and_strips_verbatim() {
+        let rel_err = validate_absolute_local_dir(".").expect_err("relative dot");
+        assert_eq!(rel_err.code, ErrorCode::InvalidGameDir);
+
+        let parent_err = validate_absolute_local_dir(r"..\WRC 4").expect_err("relative parent");
+        assert_eq!(parent_err.code, ErrorCode::InvalidGameDir);
+
+        let unc_err = validate_absolute_local_dir(r"\\server\share\WRC 4").expect_err("unc path");
+        assert_eq!(unc_err.code, ErrorCode::InvalidGameDir);
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("wrc4_abs_dir_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let validated =
+            validate_absolute_local_dir(&temp_dir.to_string_lossy()).expect("valid local dir");
+        assert!(validated.is_absolute());
+        assert!(!validated.to_string_lossy().starts_with(r"\\?\"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn resolve_or_pin_config_path_pins_fallback_without_detect_environment() {
+        let state = AppState::new();
+        let fallback = PathBuf::from(r"C:\Temp\Milestone\WRC4\Config.ini");
+
+        let resolved1 = resolve_or_pin_config_path_with(&state, || Ok(fallback.clone()))
+            .expect("resolve fallback");
+        assert_eq!(resolved1, fallback);
+        assert_eq!(
+            state.snapshot().expect("snapshot").config_path,
+            Some(fallback.clone())
+        );
+
+        let resolved2 = resolve_or_pin_config_path_with(&state, || {
+            Err(LauncherError::new(
+                ErrorCode::ConfigNotFound,
+                "fallback must not be called when already pinned",
+            ))
+        })
+        .expect("reuse pinned path");
+        assert_eq!(resolved2, fallback);
     }
 }

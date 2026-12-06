@@ -1,4 +1,15 @@
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW,
+    INVALID_FILE_ATTRIBUTES, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW, SetFileAttributesW,
+};
+use windows::Win32::System::Com::CoTaskMemFree;
+use windows::core::{PCWSTR, PWSTR};
+
+use crate::error::{ErrorCode, LauncherError};
 
 #[derive(Debug)]
 pub struct OwnedHandle(HANDLE);
@@ -28,6 +39,172 @@ impl Drop for OwnedHandle {
         if !self.0.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
             // SAFETY: `OwnedHandle::new` guarantees a non-null, non-invalid handle owned solely by `self`.
             let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct CoTaskMemPwstr(pub PWSTR);
+
+impl Drop for CoTaskMemPwstr {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was allocated by a Win32 Shell/COM allocator (`SHGetKnownFolderPath`) and is owned solely by `self`.
+            unsafe { CoTaskMemFree(Some(self.0.as_ptr().cast())) };
+        }
+    }
+}
+
+fn to_wide_null(os: &OsStr) -> Result<Vec<u16>, LauncherError> {
+    let mut wide = Vec::with_capacity(os.len() + 1);
+    for unit in os.encode_wide() {
+        if unit == 0 {
+            return Err(LauncherError::new(
+                ErrorCode::Win32ApiError,
+                "Path contains interior NUL character",
+            ));
+        }
+        wide.push(unit);
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+pub fn get_file_attributes(path: &Path) -> Result<u32, LauncherError> {
+    let wide = to_wide_null(path.as_os_str())?;
+    // SAFETY: `wide` is NUL-terminated UTF-16 pointing to a valid buffer for the call duration.
+    let attrs = unsafe { GetFileAttributesW(PCWSTR(wide.as_ptr())) };
+    if attrs == INVALID_FILE_ATTRIBUTES {
+        let err = std::io::Error::last_os_error();
+        return Err(LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "Failed to query file attributes",
+        )
+        .with_detail(format!("{}: {err}", path.display())));
+    }
+    Ok(attrs)
+}
+
+pub fn set_file_attributes(path: &Path, attrs: u32) -> Result<(), LauncherError> {
+    let wide = to_wide_null(path.as_os_str())?;
+    let effective = if attrs == 0 {
+        FILE_ATTRIBUTE_NORMAL.0
+    } else {
+        attrs
+    };
+    // SAFETY: `wide` is NUL-terminated UTF-16 pointing to a valid buffer for the call duration.
+    unsafe { SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(effective)) }
+        .map_err(|err| {
+            LauncherError::new(ErrorCode::Win32ApiError, "Failed to set file attributes")
+                .with_detail(format!("{}: {err}", path.display()))
+        })
+}
+
+pub fn is_file_read_only(path: &Path) -> Result<bool, LauncherError> {
+    let attrs = get_file_attributes(path)?;
+    Ok((attrs & FILE_ATTRIBUTE_READONLY.0) != 0)
+}
+
+pub fn replace_file_atomic(target: &Path, replacement: &Path) -> Result<(), LauncherError> {
+    if !target.exists() {
+        return std::fs::rename(replacement, target).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::ConfigWriteFailed,
+                "Failed to move replacement file into place",
+            )
+            .with_detail(format!(
+                "{} -> {}: {err}",
+                replacement.display(),
+                target.display()
+            ))
+        });
+    }
+
+    let target_w = to_wide_null(target.as_os_str())?;
+    let replacement_w = to_wide_null(replacement.as_os_str())?;
+    // SAFETY: `target_w` and `replacement_w` are valid NUL-terminated UTF-16 buffers; `lpbackupfilename` is null.
+    unsafe {
+        ReplaceFileW(
+            PCWSTR(target_w.as_ptr()),
+            PCWSTR(replacement_w.as_ptr()),
+            PCWSTR::null(),
+            REPLACEFILE_IGNORE_MERGE_ERRORS,
+            None,
+            None,
+        )
+    }
+    .map_err(|err| {
+        LauncherError::new(
+            ErrorCode::ConfigWriteFailed,
+            "Failed to atomically replace target file",
+        )
+        .with_detail(format!(
+            "{} -> {}: {err}",
+            replacement.display(),
+            target.display()
+        ))
+    })
+}
+
+#[derive(Debug)]
+pub struct FileReadOnlyGuard {
+    path: PathBuf,
+    original_attrs: u32,
+    armed: bool,
+}
+
+impl FileReadOnlyGuard {
+    pub fn clear_if_readonly(path: &Path) -> Result<Option<Self>, LauncherError> {
+        let attrs = get_file_attributes(path)?;
+        if (attrs & FILE_ATTRIBUTE_READONLY.0) == 0 {
+            return Ok(None);
+        }
+        let writable_attrs = attrs & !FILE_ATTRIBUTE_READONLY.0;
+        set_file_attributes(path, writable_attrs)?;
+        Ok(Some(Self {
+            path: path.to_path_buf(),
+            original_attrs: attrs,
+            armed: true,
+        }))
+    }
+
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for FileReadOnlyGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = set_file_attributes(&self.path, self.original_attrs);
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }
@@ -77,5 +254,84 @@ mod tests {
 
         let cleanup = OwnedHandle::new(transferred).expect("re-wrap transferred handle");
         drop(cleanup);
+    }
+
+    #[test]
+    fn readonly_guard_restores_attribute_on_drop_and_skips_when_disarmed() {
+        use super::{
+            FileReadOnlyGuard, get_file_attributes, is_file_read_only, set_file_attributes,
+        };
+        use std::time::{SystemTime, UNIX_EPOCH};
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wrc4_win32_ro_guard_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let file = dir.join("sample.ini");
+        std::fs::write(&file, b"ok").expect("write sample");
+
+        let initial_attrs = get_file_attributes(&file).expect("get attrs");
+        set_file_attributes(&file, initial_attrs | FILE_ATTRIBUTE_READONLY.0)
+            .expect("set readonly");
+        assert!(is_file_read_only(&file).expect("readonly true"));
+
+        {
+            let guard = FileReadOnlyGuard::clear_if_readonly(&file)
+                .expect("clear readonly")
+                .expect("guard created");
+            assert!(!is_file_read_only(&file).expect("readonly cleared"));
+            drop(guard);
+        }
+        assert!(is_file_read_only(&file).expect("readonly restored on drop"));
+
+        {
+            let mut guard = FileReadOnlyGuard::clear_if_readonly(&file)
+                .expect("clear readonly 2")
+                .expect("guard created 2");
+            guard.disarm();
+        }
+        assert!(!is_file_read_only(&file).expect("remains writable when disarmed"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn temp_file_guard_deletes_on_drop_unless_disarmed() {
+        use super::TempFileGuard;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "wrc4_win32_tmp_guard_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let p1 = dir.join("a.tmp");
+        std::fs::write(&p1, b"tmp1").expect("write p1");
+        {
+            let guard = TempFileGuard::new(p1.clone());
+            assert_eq!(guard.path(), p1.as_path());
+        }
+        assert!(!p1.exists(), "temp file must be deleted on drop");
+
+        let p2 = dir.join("b.tmp");
+        std::fs::write(&p2, b"tmp2").expect("write p2");
+        {
+            let mut guard = TempFileGuard::new(p2.clone());
+            guard.disarm();
+        }
+        assert!(p2.exists(), "disarmed temp file must remain");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
