@@ -259,6 +259,7 @@ mod tests {
 
     #[test]
     fn reentrant_init_on_same_thread_returns_without_deadlock() {
+        // SAFETY: `GetCurrentThreadId` has no preconditions and always returns the calling thread's ID.
         let tid = unsafe { GetCurrentThreadId() };
         assert_ne!(tid, 0);
         INIT_THREAD_ID.store(tid, Ordering::Release);
