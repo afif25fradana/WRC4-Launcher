@@ -635,7 +635,16 @@ where
         ));
     }
 
-    let asi_active = crate::asi::is_managed_asi_active(&game_dir);
+    let asi_active = match crate::asi::is_managed_asi_active(&game_dir) {
+        Ok(active) => active,
+        Err(err) => {
+            eprintln!(
+                "Warning: failed to check ASI proxy status ({:?}): {}",
+                err.code, err.message
+            );
+            false
+        }
+    };
     let skip_overrides =
         resolve_launch_env_overrides(loaded_settings.skip_stock_dialog, asi_active);
     let dialog_skip_active = !skip_overrides.is_empty();

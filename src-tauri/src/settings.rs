@@ -119,10 +119,10 @@ pub fn load_or_recover_corrupt_from_path(path: &Path) -> Result<LauncherSettings
     corrupt_os.push(".corrupt");
     let corrupt_path = PathBuf::from(corrupt_os);
 
-    let _ = crate::win32_raii::remove_file_if_exists_clearing_readonly(
+    crate::win32_raii::remove_file_if_exists_clearing_readonly(
         &corrupt_path,
         ErrorCode::ConfigWriteFailed,
-    );
+    )?;
     let mut ro_guard = crate::win32_raii::FileReadOnlyGuard::clear_if_readonly(path)
         .ok()
         .flatten();
@@ -130,11 +130,24 @@ pub fn load_or_recover_corrupt_from_path(path: &Path) -> Result<LauncherSettings
         if let Some(ref mut guard) = ro_guard {
             guard.disarm();
         }
-    } else if std::fs::copy(path, &corrupt_path).is_ok()
-        && std::fs::remove_file(path).is_ok()
-        && let Some(ref mut guard) = ro_guard
-    {
-        guard.disarm();
+    } else {
+        std::fs::copy(path, &corrupt_path).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::ConfigWriteFailed,
+                "Failed to back up corrupt settings.json",
+            )
+            .with_detail(err.to_string())
+        })?;
+        std::fs::remove_file(path).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::ConfigWriteFailed,
+                "Failed to remove corrupt settings.json after backup",
+            )
+            .with_detail(err.to_string())
+        })?;
+        if let Some(ref mut guard) = ro_guard {
+            guard.disarm();
+        }
     }
 
     Ok(LauncherSettings::default())
@@ -431,6 +444,22 @@ mod tests {
             load_or_recover_corrupt_from_path(&empty_obj).expect("empty object recovers");
         assert_eq!(recovered, LauncherSettings::default());
         assert!(dir.join("empty.json.corrupt").is_file());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_or_recover_corrupt_propagates_config_write_failed_when_backup_fails() {
+        let dir = unique_temp_dir("corrupt_backup_fail");
+        let corrupt = dir.join("settings.json");
+        let blocking_corrupt_dir = dir.join("settings.json.corrupt");
+        std::fs::write(&corrupt, "{not valid json").expect("write corrupt");
+        std::fs::create_dir_all(&blocking_corrupt_dir).expect("create blocking dir");
+        std::fs::write(blocking_corrupt_dir.join("keep.txt"), b"x").expect("populate dir");
+
+        let err = load_or_recover_corrupt_from_path(&corrupt)
+            .expect_err("must propagate ConfigWriteFailed when .corrupt backup cannot be written");
+        assert_eq!(err.code, ErrorCode::ConfigWriteFailed);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

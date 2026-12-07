@@ -13,7 +13,6 @@ mod hook {
     static ORIG_SHOW_CONFIG_DIALOG: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "system" {
-        fn DisableThreadLibraryCalls(h_lib_module: *mut c_void) -> i32;
         fn GetModuleFileNameW(h_module: *mut c_void, lp_filename: *mut u16, n_size: u32) -> u32;
         fn GetEnvironmentVariableW(lp_name: *const u16, lp_buffer: *mut u16, n_size: u32) -> u32;
         fn GetModuleHandleW(lp_module_name: *const u16) -> *mut c_void;
@@ -127,14 +126,11 @@ mod hook {
     ///
     /// Standard Windows `DllMain` entry point invoked by the OS loader.
     pub unsafe extern "system" fn DllMain(
-        hinst_dll: *mut c_void,
+        _hinst_dll: *mut c_void,
         fdw_reason: u32,
         _lpv_reserved: *mut c_void,
     ) -> i32 {
         if fdw_reason == DLL_PROCESS_ATTACH {
-            // SAFETY: `hinst_dll` is the valid module handle passed by the loader.
-            unsafe { DisableThreadLibraryCalls(hinst_dll) };
-
             let mut exe_buf = [0u16; 512];
             if let Some(exe_path) = read_exe_path(&mut exe_buf) {
                 let mut env_buf = [0u16; 64];

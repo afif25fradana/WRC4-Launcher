@@ -172,19 +172,39 @@ fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-fn file_sha256_bounded(path: &Path) -> Option<String> {
-    let mut file = File::open(path).ok()?;
+fn file_sha256_bounded(path: &Path) -> Result<String, LauncherError> {
+    let mut file = File::open(path).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "Failed to open version.dll for hashing",
+        )
+        .with_detail(err.to_string())
+    })?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     let mut total: u64 = 0;
     loop {
-        let n = file.read(&mut buf).ok()?;
+        let n = file.read(&mut buf).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::Win32ApiError,
+                "Failed to read version.dll for hashing",
+            )
+            .with_detail(err.to_string())
+        })?;
         if n == 0 {
             break;
         }
-        total = total.checked_add(n as u64)?;
+        total = total.checked_add(n as u64).ok_or_else(|| {
+            LauncherError::new(
+                ErrorCode::Win32ApiError,
+                "version.dll size overflow during hashing",
+            )
+        })?;
         if total > MAX_ASI_DLL_BYTES {
-            return None;
+            return Err(LauncherError::new(
+                ErrorCode::Win32ApiError,
+                "version.dll exceeds maximum supported size for hashing",
+            ));
         }
         hasher.update(&buf[..n]);
     }
@@ -193,41 +213,66 @@ fn file_sha256_bounded(path: &Path) -> Option<String> {
     for b in digest {
         out.push_str(&format!("{b:02x}"));
     }
-    Some(out)
+    Ok(out)
 }
 
-fn read_manifest(game_dir: &Path) -> Option<AsiManifest> {
-    let bytes = win32_raii::read_file_bounded(
-        &manifest_path(game_dir),
-        64 * 1024,
-        ErrorCode::ConfigParseFailed,
-    )
-    .ok()?;
-    let raw = String::from_utf8(bytes).ok()?;
-    let parsed: AsiManifest = serde_json::from_str(&raw).ok()?;
-    if parsed.schema_version != ASI_MANIFEST_SCHEMA_VERSION {
-        return None;
+fn read_manifest(game_dir: &Path) -> Result<Option<AsiManifest>, LauncherError> {
+    let path = manifest_path(game_dir);
+    match std::fs::metadata(&path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(LauncherError::new(
+                ErrorCode::ConfigParseFailed,
+                "Failed to inspect asi_manifest.json",
+            )
+            .with_detail(err.to_string()));
+        }
+        Ok(_) => {}
     }
-    Some(parsed)
+    let bytes = win32_raii::read_file_bounded(&path, 64 * 1024, ErrorCode::ConfigParseFailed)?;
+    let raw = String::from_utf8(bytes).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::ConfigParseFailed,
+            "asi_manifest.json is not valid UTF-8",
+        )
+        .with_detail(err.to_string())
+    })?;
+    let parsed: AsiManifest = serde_json::from_str(&raw).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::ConfigParseFailed,
+            "Failed to parse asi_manifest.json",
+        )
+        .with_detail(err.to_string())
+    })?;
+    if parsed.schema_version != ASI_MANIFEST_SCHEMA_VERSION {
+        return Err(LauncherError::new(
+            ErrorCode::ConfigParseFailed,
+            format!(
+                "Unsupported asi_manifest.json schemaVersion: {}",
+                parsed.schema_version
+            ),
+        ));
+    }
+    Ok(Some(parsed))
 }
 
-pub fn is_managed_asi_active(game_dir: &Path) -> bool {
-    let Some(manifest) = read_manifest(game_dir) else {
-        return false;
+pub fn is_managed_asi_active(game_dir: &Path) -> Result<bool, LauncherError> {
+    let Some(manifest) = read_manifest(game_dir)? else {
+        return Ok(false);
     };
     let dll = version_dll_path(game_dir);
     if !dll.is_file() {
-        return false;
+        return Ok(false);
     }
-    file_sha256_bounded(&dll)
-        .is_some_and(|actual| actual.eq_ignore_ascii_case(&manifest.deployed_sha256))
+    let actual = file_sha256_bounded(&dll)?;
+    Ok(actual.eq_ignore_ascii_case(&manifest.deployed_sha256))
 }
 
 pub fn get_asi_status_at(
     game_dir: &Path,
     skip_stock_dialog: bool,
 ) -> Result<AsiStatus, LauncherError> {
-    let manifest = read_manifest(game_dir);
+    let manifest = read_manifest(game_dir)?;
     let dll = version_dll_path(game_dir);
     let dll_exists = dll.is_file();
 
@@ -235,9 +280,7 @@ pub fn get_asi_status_at(
         Some(m) => {
             if !dll_exists {
                 (AsiInstallState::ManifestWithoutDll, Some(m.deployed_sha256))
-            } else if file_sha256_bounded(&dll)
-                .is_some_and(|actual| actual.eq_ignore_ascii_case(&m.deployed_sha256))
-            {
+            } else if file_sha256_bounded(&dll)?.eq_ignore_ascii_case(&m.deployed_sha256) {
                 (AsiInstallState::InstalledManaged, Some(m.deployed_sha256))
             } else {
                 (
@@ -264,18 +307,39 @@ pub fn get_asi_status_at(
     })
 }
 
+fn probe_status_for_recovery(game_dir: &Path) -> Result<AsiInstallState, LauncherError> {
+    match get_asi_status_at(game_dir, false) {
+        Ok(status) => Ok(status.state),
+        Err(err) if err.code == ErrorCode::ConfigParseFailed => {
+            if version_dll_path(game_dir).is_file() {
+                Ok(AsiInstallState::UnknownExternalVersionDll)
+            } else {
+                Ok(AsiInstallState::ManifestWithoutDll)
+            }
+        }
+        Err(err) => Err(err),
+    }
+}
+
 struct DeployRollbackGuard {
     dll_path: PathBuf,
     backup_to_restore: Option<PathBuf>,
+    in_memory_backup: Option<Vec<u8>>,
     existed_before: bool,
     armed: bool,
 }
 
 impl DeployRollbackGuard {
-    fn new(dll_path: PathBuf, backup_to_restore: Option<PathBuf>, existed_before: bool) -> Self {
+    fn new(
+        dll_path: PathBuf,
+        backup_to_restore: Option<PathBuf>,
+        in_memory_backup: Option<Vec<u8>>,
+        existed_before: bool,
+    ) -> Self {
         Self {
             dll_path,
             backup_to_restore,
+            in_memory_backup,
             existed_before,
             armed: true,
         }
@@ -289,6 +353,10 @@ impl DeployRollbackGuard {
 impl Drop for DeployRollbackGuard {
     fn drop(&mut self) {
         if !self.armed {
+            return;
+        }
+        if let Some(bytes) = &self.in_memory_backup {
+            let _ = write_bytes_atomic(&self.dll_path, bytes, ErrorCode::Win32ApiError);
             return;
         }
         if let Some(bak) = &self.backup_to_restore
@@ -326,12 +394,13 @@ where
 
     validate_asi_pe32_17_exports(bytes)?;
 
-    let current = get_asi_status_at(game_dir, false)?;
+    let current_state = probe_status_for_recovery(game_dir)?;
     let dll_path = version_dll_path(game_dir);
     let existed_before = dll_path.is_file();
     let mut backup_to_restore = None;
+    let mut in_memory_backup = None;
 
-    if current.state == AsiInstallState::UnknownExternalVersionDll {
+    if current_state == AsiInstallState::UnknownExternalVersionDll {
         if !replace_existing {
             return Err(LauncherError::new(
                 ErrorCode::AsiConflict,
@@ -344,10 +413,20 @@ where
         let bak_path = unknown_backup_path(game_dir);
         write_bytes_atomic(&bak_path, &existing_bytes, ErrorCode::ConfigWriteFailed)?;
         backup_to_restore = Some(bak_path);
+    } else if current_state == AsiInstallState::InstalledManaged && existed_before {
+        in_memory_backup = Some(win32_raii::read_file_bounded(
+            &dll_path,
+            MAX_ASI_DLL_BYTES,
+            ErrorCode::Win32ApiError,
+        )?);
     }
 
-    let mut rollback =
-        DeployRollbackGuard::new(dll_path.clone(), backup_to_restore, existed_before);
+    let mut rollback = DeployRollbackGuard::new(
+        dll_path.clone(),
+        backup_to_restore,
+        in_memory_backup,
+        existed_before,
+    );
     write_bytes_atomic(&dll_path, bytes, ErrorCode::Win32ApiError)?;
 
     let manifest = AsiManifest {
@@ -386,10 +465,10 @@ where
         ));
     }
 
-    let current = get_asi_status_at(game_dir, false)?;
+    let current_state = probe_status_for_recovery(game_dir)?;
     let dll_path = version_dll_path(game_dir);
 
-    if current.state == AsiInstallState::UnknownExternalVersionDll {
+    if current_state == AsiInstallState::UnknownExternalVersionDll {
         if !confirm_unknown {
             return Err(LauncherError::new(
                 ErrorCode::AsiConflict,
@@ -435,6 +514,9 @@ pub fn set_skip_stock_dialog_in(
     enabled: bool,
 ) -> Result<bool, LauncherError> {
     let mut loaded = settings::load_or_recover_corrupt_from_path(settings_path)?;
+    if loaded.skip_stock_dialog == enabled {
+        return Ok(enabled);
+    }
     loaded.skip_stock_dialog = enabled;
     settings::save_to_path(settings_path, &loaded)?;
     Ok(enabled)
@@ -588,7 +670,7 @@ mod tests {
 
         let initial = get_asi_status_at(&dir, false).expect("initial status");
         assert_eq!(initial.state, AsiInstallState::NotInstalled);
-        assert!(!is_managed_asi_active(&dir));
+        assert!(!is_managed_asi_active(&dir).expect("active check"));
 
         let running_err = deploy_asi_with_bytes(&dir, &valid_dll, false, || Ok(true))
             .expect_err("running game must block deploy");
@@ -603,7 +685,7 @@ mod tests {
                 .join(ASI_MANIFEST_FILE)
                 .is_file()
         );
-        assert!(is_managed_asi_active(&dir));
+        assert!(is_managed_asi_active(&dir).expect("active check"));
 
         let rem_running = remove_asi_proxy_at(&dir, false, || Ok(true))
             .expect_err("running game must block remove");
@@ -613,7 +695,7 @@ mod tests {
         assert_eq!(removed.state, AsiInstallState::NotInstalled);
         assert!(!dir.join(VERSION_DLL_NAME).exists());
         assert!(!dir.join(LAUNCHER_META_DIR).join(ASI_MANIFEST_FILE).exists());
-        assert!(!is_managed_asi_active(&dir));
+        assert!(!is_managed_asi_active(&dir).expect("active check"));
 
         let foreign_bytes = b"foreign-version-dll";
         std::fs::write(dir.join(VERSION_DLL_NAME), foreign_bytes).expect("write foreign");
@@ -645,7 +727,7 @@ mod tests {
         std::fs::remove_file(dir.join(VERSION_DLL_NAME)).expect("delete version.dll");
         let orphan = get_asi_status_at(&dir, false).expect("orphan status");
         assert_eq!(orphan.state, AsiInstallState::ManifestWithoutDll);
-        assert!(!is_managed_asi_active(&dir));
+        assert!(!is_managed_asi_active(&dir).expect("active check"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -684,7 +766,7 @@ mod tests {
         // Case 1: new DLL without prior file -> removed on drop
         std::fs::write(&dll, b"new").expect("write new");
         {
-            let _guard = DeployRollbackGuard::new(dll.clone(), None, false);
+            let _guard = DeployRollbackGuard::new(dll.clone(), None, None, false);
         }
         assert!(!dll.exists());
 
@@ -692,12 +774,29 @@ mod tests {
         std::fs::write(&bak, b"original-foreign").expect("write bak");
         std::fs::write(&dll, b"overwritten").expect("write overwritten");
         {
-            let _guard = DeployRollbackGuard::new(dll.clone(), Some(bak.clone()), true);
+            let _guard = DeployRollbackGuard::new(dll.clone(), Some(bak.clone()), None, true);
         }
         assert_eq!(
             std::fs::read(&dll).expect("read restored"),
             b"original-foreign"
         );
+
+        // Case 3: managed reinstall with in-memory backup -> restores without touching unknown_version.dll.bak
+        let _ = std::fs::remove_file(&bak);
+        std::fs::write(&dll, b"overwritten-managed").expect("write overwritten managed");
+        {
+            let _guard = DeployRollbackGuard::new(
+                dll.clone(),
+                None,
+                Some(b"original-managed".to_vec()),
+                true,
+            );
+        }
+        assert_eq!(
+            std::fs::read(&dll).expect("read restored managed"),
+            b"original-managed"
+        );
+        assert!(!bak.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -756,5 +855,80 @@ mod tests {
             EMBEDDED_ASI_DLL.expect("EMBEDDED_ASI_DLL must be Some when embed-asi is enabled");
         validate_asi_pe32_17_exports(bytes)
             .expect("embedded wrc4_asi.dll must pass PE32 + 17 exports");
+    }
+
+    #[test]
+    fn corrupt_manifest_surfaces_error_in_status_but_allows_deploy_and_remove_recovery() {
+        let dir = unique_temp_dir("corrupt_manifest");
+        std::fs::create_dir_all(dir.join(LAUNCHER_META_DIR)).expect("mkdir");
+        std::fs::write(manifest_path(&dir), b"{corrupt json").expect("write corrupt manifest");
+
+        // 1. get_asi_status_at and is_managed_asi_active must fail loud with ConfigParseFailed
+        let status_err =
+            get_asi_status_at(&dir, false).expect_err("corrupt manifest must error in status");
+        assert_eq!(status_err.code, ErrorCode::ConfigParseFailed);
+        let active_err =
+            is_managed_asi_active(&dir).expect_err("corrupt manifest must error in active check");
+        assert_eq!(active_err.code, ErrorCode::ConfigParseFailed);
+
+        // 2. remove_asi_proxy_at without version.dll recovers by removing corrupt manifest
+        let removed = remove_asi_proxy_at(&dir, false, || Ok(false))
+            .expect("remove must recover from corrupt manifest without dll");
+        assert_eq!(removed.state, AsiInstallState::NotInstalled);
+        assert!(!manifest_path(&dir).exists());
+
+        // 3. deploy_asi_with_bytes without version.dll recovers from corrupt manifest
+        std::fs::create_dir_all(dir.join(LAUNCHER_META_DIR)).expect("mkdir");
+        std::fs::write(manifest_path(&dir), b"{corrupt json").expect("write corrupt manifest");
+        let valid_dll = build_synthetic_pe32_with_exports(0x014C, 0x010B, 17);
+        let deployed = deploy_asi_with_bytes(&dir, &valid_dll, false, || Ok(false))
+            .expect("deploy must recover from corrupt manifest without dll");
+        assert_eq!(deployed.state, AsiInstallState::InstalledManaged);
+
+        // 4. Corrupt manifest WITH existing version.dll is treated as UnknownExternalVersionDll
+        std::fs::write(manifest_path(&dir), b"{corrupt json").expect("write corrupt manifest");
+        let conflict_deploy = deploy_asi_with_bytes(&dir, &valid_dll, false, || Ok(false))
+            .expect_err("must require confirmation when dll exists with corrupt manifest");
+        assert_eq!(conflict_deploy.code, ErrorCode::AsiConflict);
+
+        let conflict_remove = remove_asi_proxy_at(&dir, false, || Ok(false))
+            .expect_err("must require confirmation to remove dll with corrupt manifest");
+        assert_eq!(conflict_remove.code, ErrorCode::AsiConflict);
+
+        let confirmed_remove = remove_asi_proxy_at(&dir, true, || Ok(false))
+            .expect("confirmed remove must back up dll and clear corrupt manifest");
+        assert_eq!(confirmed_remove.state, AsiInstallState::NotInstalled);
+        assert!(confirmed_remove.backup_exists);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn managed_reinstall_does_not_create_unknown_backup_file() {
+        let dir = unique_temp_dir("managed_reinstall");
+        let valid_dll = build_synthetic_pe32_with_exports(0x014C, 0x010B, 17);
+        let first = deploy_asi_with_bytes(&dir, &valid_dll, false, || Ok(false)).expect("first");
+        assert_eq!(first.state, AsiInstallState::InstalledManaged);
+        assert!(!first.backup_exists);
+
+        let second =
+            deploy_asi_with_bytes(&dir, &valid_dll, false, || Ok(false)).expect("reinstall");
+        assert_eq!(second.state, AsiInstallState::InstalledManaged);
+        assert!(!second.backup_exists);
+        assert!(!unknown_backup_path(&dir).exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_skip_stock_dialog_short_circuits_when_unchanged() {
+        let dir = unique_temp_dir("skip_dialog_noop");
+        let settings_path = dir.join("settings.json");
+        assert!(!set_skip_stock_dialog_in(&settings_path, false).expect("noop false"));
+        assert!(
+            !settings_path.exists(),
+            "settings.json must not be created when skip_stock_dialog is already false"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -3220,6 +3220,13 @@ async function handleRemoveAsi() {
     };
   } catch (rawErr) {
     const err = normalizeError(rawErr);
+    if (err.code !== "ASI_CONFLICT") {
+      try {
+        state.asi = await api.getAsiStatus();
+      } catch {
+        // Preserve prior UI state if re-probing ASI status fails.
+      }
+    }
     state.notices.asi = {
       tone: "err",
       title: "ASI removal failed (" + err.code + ")",

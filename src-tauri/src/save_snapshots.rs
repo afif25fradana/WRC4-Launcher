@@ -120,7 +120,11 @@ impl SaveRestoreRollback {
                 current.push('/');
             }
             current.push_str(part);
-            if !self.created_dirs.contains(&current) {
+            if !self
+                .created_dirs
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(&current))
+            {
                 let candidate = self.live_dir.join(current.replace('/', "\\"));
                 if !candidate.exists() {
                     self.created_dirs.push(current.clone());
@@ -130,8 +134,14 @@ impl SaveRestoreRollback {
     }
 
     fn record_written_file(&mut self, rel_file: &str) {
-        if !self.previous_files.iter().any(|p| p == rel_file)
-            && !self.created_files.iter().any(|p| p == rel_file)
+        if !self
+            .previous_files
+            .iter()
+            .any(|p| p.eq_ignore_ascii_case(rel_file))
+            && !self
+                .created_files
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(rel_file))
         {
             self.created_files.push(rel_file.to_string());
         }
@@ -1057,13 +1067,13 @@ where
         rollback.record_written_file(rel);
     }
 
-    let manifest_rels: HashSet<&str> = manifest
+    let manifest_rels: HashSet<String> = manifest
         .files
         .iter()
-        .map(|f| f.relative_path.as_str())
+        .map(|f| f.relative_path.to_ascii_lowercase())
         .collect();
     for (live_rel, _) in &existing_live {
-        if !manifest_rels.contains(live_rel.as_str()) {
+        if !manifest_rels.contains(&live_rel.to_ascii_lowercase()) {
             let target = join_relative_path(live_dir, live_rel)?;
             win32_raii::remove_file_if_exists_clearing_readonly(
                 &target,
@@ -1528,6 +1538,79 @@ mod tests {
         )
         .expect_err("restore corrupt must fail loud");
         assert_eq!(restore_corrupt.code, ErrorCode::SaveSnapshotInvalid);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn restore_treats_mixed_case_ntfs_paths_as_same_file_and_rolls_back_safely() {
+        let root = unique_temp_dir("mixed_case_restore");
+        let live = root.join("live");
+        let snaps = root.join("snaps");
+        std::fs::create_dir_all(live.join("Saves")).expect("mkdir");
+        std::fs::write(live.join("Settings.dat"), b"old-settings").expect("write Settings.dat");
+        std::fs::write(live.join("Saves").join("Career"), b"old-career").expect("write Career");
+
+        let created =
+            create_save_snapshot_with(&live, &snaps, Some("Snap".to_string()), false, None)
+                .expect("create");
+        let snap_id = created.snapshots[0].id.clone();
+
+        // Simulate manifest with lowercase relative path while live has mixed-case Settings.dat
+        let manifest_path = snaps.join(&snap_id).join("manifest.json");
+        let manifest_raw = std::fs::read_to_string(&manifest_path).expect("read manifest");
+        let lower_manifest = manifest_raw.replace("Settings.dat", "settings.dat");
+        std::fs::write(&manifest_path, lower_manifest).expect("write lower manifest");
+        let snap_files_dir = snaps.join(&snap_id).join("files");
+        if snap_files_dir.join("Settings.dat").exists() {
+            let bytes = std::fs::read(snap_files_dir.join("Settings.dat")).expect("read snap");
+            let _ = std::fs::remove_file(snap_files_dir.join("Settings.dat"));
+            std::fs::write(snap_files_dir.join("settings.dat"), bytes).expect("write lower snap");
+        }
+
+        // Add a genuinely stale file on live
+        std::fs::write(live.join("Saves").join("StaleFile"), b"stale").expect("write stale");
+
+        // 1. Failing restore must roll back Settings.dat without deleting it
+        let err = restore_save_snapshot_with_ops(
+            &live,
+            &snaps,
+            &snap_id,
+            || Ok(false),
+            |dst, src| {
+                if dst.file_name().and_then(|n| n.to_str()) == Some("Career") {
+                    return Err(LauncherError::new(
+                        ErrorCode::SaveSnapshotIoFailed,
+                        "simulated failure",
+                    ));
+                }
+                win32_raii::copy_file_atomic_with_code(dst, src, ErrorCode::SaveSnapshotIoFailed)
+            },
+            false,
+            None,
+        )
+        .expect_err("simulated failure");
+        assert_eq!(err.code, ErrorCode::SaveSnapshotIoFailed);
+        assert!(
+            live.join("Settings.dat").is_file() || live.join("settings.dat").is_file(),
+            "Settings.dat must not be deleted by rollback when case differs"
+        );
+        assert_eq!(
+            std::fs::read(live.join("Settings.dat")).expect("read rolled back"),
+            b"old-settings"
+        );
+
+        // 2. Successful restore must keep settings.dat (not delete it as stale) and remove StaleFile
+        restore_save_snapshot_with(&live, &snaps, &snap_id, || Ok(false), false, None)
+            .expect("restore");
+        assert!(
+            live.join("settings.dat").is_file() || live.join("Settings.dat").is_file(),
+            "settings.dat must not be removed as stale"
+        );
+        assert!(
+            !live.join("Saves").join("StaleFile").exists(),
+            "StaleFile must be removed"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

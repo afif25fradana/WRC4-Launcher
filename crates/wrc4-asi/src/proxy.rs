@@ -1,10 +1,11 @@
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
 
 unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
     fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
     fn LoadLibraryExW(
         lp_lib_file_name: *const u16,
@@ -17,6 +18,7 @@ unsafe extern "system" {
 }
 
 static INIT_STATE: AtomicUsize = AtomicUsize::new(0);
+static INIT_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static RESOLVED: [AtomicUsize; 15] = [const { AtomicUsize::new(0) }; 15];
 
 const EXPORT_NAMES: [&[u8]; 15] = [
@@ -94,15 +96,23 @@ const FALLBACK_MSG: [u16; 52] = [
 ];
 
 fn init_real_version_dll() {
+    // SAFETY: GetCurrentThreadId has no preconditions and returns the calling thread ID.
+    let tid = unsafe { GetCurrentThreadId() };
     if INIT_STATE
         .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
+        if tid != 0 && INIT_THREAD_ID.load(Ordering::Acquire) == tid {
+            // Avoid loader-lock deadlock if LoadLibraryExW re-enters a forwarded export on this thread.
+            return;
+        }
         while INIT_STATE.load(Ordering::Acquire) != 2 {
             core::hint::spin_loop();
         }
         return;
     }
+
+    INIT_THREAD_ID.store(tid, Ordering::Release);
 
     let mut path_buf = [0u16; 276];
     // SAFETY: `path_buf` has capacity 276 and we pass 260, leaving room for `\version.dll\0`.
@@ -147,6 +157,7 @@ fn init_real_version_dll() {
         }
     }
 
+    INIT_THREAD_ID.store(0, Ordering::Release);
     INIT_STATE.store(2, Ordering::Release);
 }
 
@@ -241,3 +252,22 @@ proxy_thunk!(proxy_VerInstallFileA, 11, fallback_32);
 proxy_thunk!(proxy_VerInstallFileW, 12, fallback_32);
 proxy_thunk!(proxy_VerQueryValueA, 13, fallback_16);
 proxy_thunk!(proxy_VerQueryValueW, 14, fallback_16);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reentrant_init_on_same_thread_returns_without_deadlock() {
+        let tid = unsafe { GetCurrentThreadId() };
+        assert_ne!(tid, 0);
+        INIT_THREAD_ID.store(tid, Ordering::Release);
+        INIT_STATE.store(1, Ordering::Release);
+
+        let resolved = resolve_export(0);
+        assert_eq!(resolved, 0);
+
+        INIT_THREAD_ID.store(0, Ordering::Release);
+        INIT_STATE.store(0, Ordering::Release);
+    }
+}

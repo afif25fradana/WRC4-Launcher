@@ -1,6 +1,6 @@
 # WRC 4 Launcher — Technical Architecture & Invariants
 
-Implementation reference for `WRC4-Launcher` (`v0.1.2`). Cargo and Tauri manifests carry `version = "0.1.2"`, and release tags (`v<version>`) set the versioned archive names in CI.
+Implementation reference for `WRC4-Launcher` (`v0.2.0`). Cargo and Tauri manifests carry `version = "0.2.0"`, and release tags (`v<version>`) set the versioned archive names in CI.
 
 ---
 
