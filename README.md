@@ -75,18 +75,19 @@ The window opens with a persistent left navigation rail (`01` through `04`) and 
 - **System readiness**: Summarizes `Config.ini`, `Graphics`, `Firewall`, and `Mod Staging` states with direct jump buttons to each tab.
 - **Outbound firewall (RakNet UDP block)**: Toggles the Windows Firewall outbound block rule `WRC4-Launcher Outbound Block (WRC4.exe)` via a UAC prompt.
 - **CPU scheduling and launch affinity**: Inspects processor topology. Hybrid CPUs (P-cores + E-cores) default to **Soft P-core preference** (`SetProcessDefaultCpuSets`), with an optional **Hard P-core cap** (`SetProcessAffinityMask`) on single-group systems up to 64 logical CPUs. Uniform CPUs use **Windows default**.
+- **Quick-open shortcuts**: Opens the **Game folder**, **Config folder** (`%APPDATA%\Milestone\WRC4`), or **DXVK log** (`WRC4_d3d9.log`) directly, returning a not-found error if the target does not exist yet.
 
 ### 02 Display & Config
 
 - Reads and writes `%APPDATA%\Milestone\WRC4\Config.ini` using UTF-8 without BOM and CRLF line endings, preserving comments and unrecognized keys.
-- Covers `LanguageID`, `DeviceID`, `Width`, `Height`, `RefreshRate`, `MultisampleQuality`, `WideScreen`, `Windowed`, `TripleMonitor`, `VSync`, and audio (`DeviceID`, `Voices`, `Mute`, `Speakers`).
-- On the first save over an existing `Config.ini`, copies the original file to `Config.ini.bak` once and never overwrites that baseline.
+- Covers `LanguageID`, `DeviceID`, `Width`, `Height`, `RefreshRate`, `MultisampleQuality`, `WideScreen`, `Windowed`, `TripleMonitor`, `VSync`, and audio (`DeviceID`, `Voices`, `Mute`, `Speakers`), with human-readable dropdowns for `LanguageID`, `MultisampleQuality`, `Voices`, and `Speakers` (and a `Custom (...)` fallback for unrecognized values).
+- On the first save over an existing `Config.ini`, copies the original file once to `%APPDATA%\WRC4-Launcher\backups\Config.ini.bak` (outside Steam Auto-Cloud's `%APPDATA%\Milestone\WRC4\` folder, migrating any legacy `.bak` there once) and never overwrites that baseline. Saves are blocked while `WRC4.exe` is running.
 - **Protect Config.ini (Read-Only)**: Sets the Windows Read-Only attribute on `Config.ini` after saving so the game cannot reset custom resolution or refresh rate values.
 
 ### 03 Graphics
 
-- **Vulkan probe**: Loads `vulkan-1.dll` from `System32` to inspect hardware GPU support and recommend **DXVK v3.2** (Vulkan `1.4+`) or **DXVK v2.7.1** (Vulkan `1.3`).
-- **DXVK installer and `dxvk.conf`**: Downloads the selected DXVK `.tar.gz` over HTTPS, verifies the tarball SHA-256 before extraction, extracts `x32/d3d9.dll` into the game folder, and writes `dxvk.conf` (`d3d9.maxFrameRate`, `d3d9.presentInterval`, `d3d9.dpiAware`, `dxvk.allowFse`, `dxvk.enableGraphicsPipelineLibrary`).
+- **Vulkan probe and GPU/HUD options**: Loads `vulkan-1.dll` from `System32` to inspect hardware GPU support, recommend **DXVK v3.2** (Vulkan `1.4+`) or **DXVK v2.7.1** (Vulkan `1.3`), and let you pin a **Preferred GPU** (via `DXVK_FILTER_DEVICE_UUID`, or `DXVK_FILTER_DEVICE_NAME` when unambiguous) and a **DXVK HUD** preset (`Off`, `FPS + GPU`, `Full`) saved in `settings.json`.
+- **DXVK installer and `dxvk.conf`**: Downloads the selected DXVK `.tar.gz` over HTTPS, verifies the tarball SHA-256 before extraction, extracts `x32/d3d9.dll` into the game folder, and updates `dxvk.conf` (`d3d9.maxFrameRate`, `d3d9.presentInterval`, `d3d9.dpiAware`, `dxvk.allowFse`, `dxvk.enableGraphicsPipelineLibrary`) while preserving existing comments, blank lines, and custom keys on both save and DXVK reinstall.
 - **dgVoodoo2 local x86 import**: Lets you pick a local 32-bit (`x86`) `d3d9.dll` and optional `dgVoodoo.conf` when Vulkan is unavailable or older than `1.3`.
 - **Mutual exclusion and cleanup**: Installing one wrapper removes the other's config file (`dxvk.conf` vs `dgVoodoo.conf`) and tracks the active DLL hash in `_wrc4_launcher\wrapper_manifest.json`. Removing DXVK also cleans up top-level `*.dxvk-cache` files; removing an unrecognized external `d3d9.dll` backs it up to `_wrc4_launcher\unknown_d3d9.dll.bak` first.
 

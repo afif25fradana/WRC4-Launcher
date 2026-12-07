@@ -1,6 +1,6 @@
 # WRC 4 Launcher — Technical Architecture & Invariants
 
-Implementation reference for `WRC4-Launcher` (`v0.1.1`). Cargo and Tauri manifests carry `version = "0.1.1"`, and release tags (`v<version>`) set the versioned archive names in CI.
+Implementation reference for `WRC4-Launcher` (`v0.1.2`). Cargo and Tauri manifests carry `version = "0.1.2"`, and release tags (`v<version>`) set the versioned archive names in CI.
 
 ---
 
@@ -34,7 +34,7 @@ Implementation reference for `WRC4-Launcher` (`v0.1.1`). Cargo and Tauri manifes
 
 ## 2. IPC Surface, Trust Boundaries & Frontend State Machine
 
-### 16 Registered Tauri Commands (`src-tauri/src/lib.rs`)
+### 18 Registered Tauri Commands (`src-tauri/src/lib.rs`)
 
 All commands execute blocking filesystem, network, Win32, or COM work inside `run_blocking` (`tauri::async_runtime::spawn_blocking`) and map thread panics to `ErrorCode::Win32ApiError`:
 
@@ -44,7 +44,9 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 | | `set_manual_game_dir(path)` | `EnvironmentStatus` |
 | | `read_config_ini` | `Wrc4Config` |
 | | `write_config_ini(config, is_read_only)` | `ConfigSaveResult` |
+| | `open_launcher_target(target)` | `()` |
 | Graphics | `probe_graphics_status` | `GraphicsStatus` |
+| | `set_graphics_preferences(selected_gpu, dxvk_hud)` | `()` |
 | | `install_dxvk(version, settings, replace_existing)` | `GraphicsStatus` |
 | | `save_dxvk_config(settings)` | `()` |
 | | `import_dgvoodoo2(dll_path, conf_path, replace_existing)` | `GraphicsStatus` |
@@ -57,9 +59,9 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 | | `stage_mod_file(target_relative_path, mod_source_path)` | `StagingStatus` |
 | | `restore_vanilla_file(target_relative_path)` | `StagingStatus` |
 
-- **DTO & settings serialization (`dto.rs`, `settings.rs`)**: All DTO structs use `#[serde(rename_all = "camelCase")]`; enums serialize in `PascalCase` (`ActiveWrapper::Dxvk { version }` is externally tagged). Persistent preferences live in `%APPDATA%\WRC4-Launcher\settings.json` (`SETTINGS_SCHEMA_VERSION = 1`), with automatic recovery that moves unreadable or mismatched schema files to `settings.json.corrupt` when setting a manual game directory.
-- **20 `ErrorCode` variants (`error.rs`)**: Serialized as `SCREAMING_SNAKE_CASE` inside `ErrorPayload { code, message, detail, recoverable }`:
-  `GAME_NOT_FOUND`, `INVALID_GAME_DIR`, `CONFIG_NOT_FOUND`, `CONFIG_PARSE_FAILED`, `CONFIG_WRITE_FAILED`, `NETWORK_FAILED`, `HASH_MISMATCH`, `ARCHIVE_INVALID`, `WRAPPER_CONFLICT`, `VULKAN_UNAVAILABLE`, `VULKAN_PROBE_FAILED`, `FIREWALL_ACCESS_DENIED`, `FIREWALL_ELEVATION_CANCELLED`, `FIREWALL_UPDATE_FAILED`, `STEAM_NOT_RUNNING`, `STAGING_VANILLA_MISMATCH`, `STAGING_CONFLICT`, `STAGING_IO_FAILED`, `GAME_RUNNING`, `WIN32_API_ERROR`.
+- **DTO & settings serialization (`dto.rs`, `settings.rs`)**: All DTO structs use `#[serde(rename_all = "camelCase")]`; enums serialize in `PascalCase` (`ActiveWrapper::Dxvk { version }` is externally tagged). Persistent preferences live in `%APPDATA%\WRC4-Launcher\settings.json` (`SETTINGS_SCHEMA_VERSION = 1`), including `selectedGpu` and `dxvkHud` (with `#[serde(default)]` backward compatibility for `v0.1.1` configs), with automatic recovery that moves unreadable or mismatched schema files to `settings.json.corrupt` when setting a manual game directory.
+- **21 `ErrorCode` variants (`error.rs`)**: Serialized as `SCREAMING_SNAKE_CASE` inside `ErrorPayload { code, message, detail, recoverable }`:
+  `GAME_NOT_FOUND`, `INVALID_GAME_DIR`, `CONFIG_NOT_FOUND`, `CONFIG_PARSE_FAILED`, `CONFIG_WRITE_FAILED`, `NETWORK_FAILED`, `HASH_MISMATCH`, `ARCHIVE_INVALID`, `WRAPPER_CONFLICT`, `VULKAN_UNAVAILABLE`, `VULKAN_PROBE_FAILED`, `FIREWALL_ACCESS_DENIED`, `FIREWALL_ELEVATION_CANCELLED`, `FIREWALL_UPDATE_FAILED`, `STEAM_NOT_RUNNING`, `STAGING_VANILLA_MISMATCH`, `STAGING_CONFLICT`, `STAGING_IO_FAILED`, `GAME_RUNNING`, `WIN32_API_ERROR`, `NOT_FOUND`.
 
 ### `AppState` Path Pinning & Path Validation (`lib.rs`)
 
@@ -88,7 +90,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 ### `asInvoker` Steam Launch & Hybrid CPU Topology (`src-tauri/src/launch.rs`)
 
 - **Pre-flight session check**: `verify_steam_session_ready()` reads `HKCU\Software\Valve\Steam\ActiveProcess`, requires `pid > 0` and `ActiveUser > 0`, opens the PID with `PROCESS_QUERY_LIMITED_INFORMATION`, verifies `GetExitCodeProcess == STILL_ACTIVE`, and confirms `QueryFullProcessImageNameW` ends with `steam.exe` (case-insensitive).
-- **Environment injection**: `build_steam_env_block` strips variables containing interior NULs and any existing `STEAMAPPID`/`STEAMGAMEID` (case-insensitive), injects `SteamAppId=256330` and `SteamGameId=256330`, sorts keys case-insensitively in ASCII-upper UTF-16 order for `CREATE_UNICODE_ENVIRONMENT`, and emits a double-NUL-terminated block.
+- **Environment injection**: `build_steam_env_block_with_extra` strips variables containing interior NULs, any existing `STEAMAPPID`/`STEAMGAMEID`, and inherited `DXVK_*` variables (case-insensitive), injects `SteamAppId=256330` and `SteamGameId=256330` plus `DXVK_HUD`, `DXVK_FILTER_DEVICE_UUID`, or unambiguous `DXVK_FILTER_DEVICE_NAME` when `ActiveWrapper::Dxvk` is active, sorts keys case-insensitively in ASCII-upper UTF-16 order for `CREATE_UNICODE_ENVIRONMENT`, and emits a double-NUL-terminated block. `launch_wrc4_with_ops` also checks `is_wrc4_process_running()` (`ErrorCode::GameRunning`) and fails with `ErrorCode::VulkanUnavailable` if a pinned GPU is missing or ambiguous on pre-1.1 Vulkan drivers.
 - **CPU topology & affinity**:
   - Queries `GetLogicalProcessorInformationEx(RelationProcessorCore, ...)` and `GetActiveProcessorGroupCount()`.
   - `is_hybrid = max_eff > min_eff`.
@@ -114,7 +116,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 - **Format preservation**: Preserves trailing-CRLF presence, unknown sections/keys, `;`/`#` comments, blank lines, original key casing, and `=` separator spacing. When absent, `ParsedConfigIni::default_template()` matches the 247-byte vanilla baseline (`800x600`, `60 Hz`, `Stereo`).
 - **Validation**: Requires `width > 0`, `height > 0`, `refresh_rate > 0`, and rejects control/newline characters in `speakers`.
 - **Immutable baseline & Read-Only guard**:
-  - First save over an existing `Config.ini` copies pre-edit bytes to `Config.ini.bak` (`overwrite = false`) and leaves it untouched on future saves. Fresh creation does not create `.bak`.
+  - `write_config_ini` rejects saves while `WRC4.exe` is running (`ErrorCode::GameRunning`). First save over an existing `Config.ini` copies pre-edit bytes to `%APPDATA%\WRC4-Launcher\backups\Config.ini.bak` (`overwrite = false`, outside Steam Auto-Cloud's `%APPDATA%\Milestone\WRC4\` folder, migrating any legacy `Config.ini.bak` there once if present) and leaves it untouched on future saves. Fresh creation does not create `.bak`.
   - Writes to `Config.ini.tmp.<pid>.<seq>` (`TempFileGuard` + `sync_all()`), clears `FILE_ATTRIBUTE_READONLY` via `FileReadOnlyGuard` before `ReplaceFileW` (restoring Read-Only on `Drop` if replacement fails), then sets or clears `FILE_ATTRIBUTE_READONLY` per `is_read_only`.
   - When `is_read_only` is `true`, returns the `CANNOTSAVECONFIG` advisory warning.
 
@@ -126,7 +128,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 
 - Loads `vulkan-1.dll` strictly from `System32` using `libloading::os::windows::Library::load_with_flags("vulkan-1.dll", LOAD_LIBRARY_SEARCH_SYSTEM32)`.
 - Creates a temporary `VkInstance` targeting `VK_API_VERSION_1_0` (`0x0040_0000`). `VulkanSession` declares `OwnedVkInstance` before `_library` so `vkDestroyInstance` runs before `FreeLibrary`.
-- Asserts `VkPhysicalDeviceProperties` layout at compile time (`size == 824`, `align == 8`), excludes `VK_PHYSICAL_DEVICE_TYPE_CPU` (`4`), and selects the hardware GPU with the highest `api_version`.
+- Asserts `VkPhysicalDeviceProperties` layout at compile time (`size == 824`, `align == 8`), excludes `VK_PHYSICAL_DEVICE_TYPE_CPU` (`4`), selects the hardware GPU with the highest `api_version`, and populates `gpus: Vec<VulkanGpuInfo>`—probing `VkPhysicalDeviceProperties2` + `VkPhysicalDeviceIDProperties` on Vulkan 1.1+ for `device_uuid` and tracking `name_ambiguous` for pre-1.1 drivers.
 
 ### DXVK Catalog, Download & Extraction (`catalog.rs`, `download.rs`)
 
@@ -139,7 +141,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 
 ### `dxvk.conf`, dgVoodoo2 PE Check & Exclusivity (`graphics/mod.rs`)
 
-- **`dxvk.conf`**: Emits only `d3d9.*` and `dxvk.*` keys (`d3d9.maxFrameRate` = `0` or `30..=240`, default `60`; `d3d9.presentInterval` = `-1..=2`, default `1`; `d3d9.dpiAware` = `True|False`, default `True`; `dxvk.allowFse` = `True|False`, default `False`; `dxvk.enableGraphicsPipelineLibrary` = `Auto|True|False`, default `Auto`) with `\r\n` endings and no `dxgi.*` keys.
+- **`dxvk.conf`**: Both `install_dxvk_from_entry` and `save_dxvk_config_with` call `update_dxvk_conf_preserving`, preserving comments (`#`/`;`), blank lines, and custom keys while updating managed `d3d9.*` and `dxvk.*` keys (`d3d9.maxFrameRate` = `0` or `30..=240`, default `60`; `d3d9.presentInterval` = `-1..=2`, default `1`; `d3d9.dpiAware` = `True|False`, default `True`; `dxvk.allowFse` = `True|False`, default `False`; `dxvk.enableGraphicsPipelineLibrary` = `Auto|True|False`, default `Auto`) with `\r\n` endings and no `dxgi.*` keys (failing with `ErrorCode::ConfigParseFailed` on invalid UTF-8 before modifying `d3d9.dll`).
 - **dgVoodoo2 PE32 validation (`validate_pe32_i386`)**: Validates `"MZ"`, `e_lfanew >= 0x40` header bounds, `"PE\0\0"`, `Machine == 0x014C` (`IMAGE_FILE_MACHINE_I386`), and optional header magic `0x010B` (`PE32` 32-bit).
 - **Exclusivity & lifecycle guards**:
   - All mutations check `is_wrc4_process_running` and return `ErrorCode::GameRunning` if `WRC4.exe` is active.
