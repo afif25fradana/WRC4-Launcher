@@ -250,27 +250,41 @@
                   <div class="form-grid-3">
                     <div class="field">
                       <label for="cfg-width">Width (px)</label>
-                      <input type="number" id="cfg-width" min="1" step="1" class="tabular-nums" required />
+                      <input type="number" id="cfg-width" min="1" max="4294967295" step="1" class="tabular-nums" aria-describedby="cfg-width-hint" required />
+                      <span class="field-hint" id="cfg-width-hint">Common: 1280, 1920, 2560, 3840</span>
                     </div>
                     <div class="field">
                       <label for="cfg-height">Height (px)</label>
-                      <input type="number" id="cfg-height" min="1" step="1" class="tabular-nums" required />
+                      <input type="number" id="cfg-height" min="1" max="4294967295" step="1" class="tabular-nums" aria-describedby="cfg-height-hint" required />
+                      <span class="field-hint" id="cfg-height-hint">Common: 720, 1080, 1440, 2160</span>
                     </div>
                     <div class="field">
                       <label for="cfg-refresh-rate">Refresh rate (Hz)</label>
-                      <input type="number" id="cfg-refresh-rate" min="1" step="1" class="tabular-nums" required />
+                      <input type="number" id="cfg-refresh-rate" min="1" max="4294967295" step="1" class="tabular-nums" aria-describedby="cfg-refresh-rate-hint" required />
+                      <span class="field-hint" id="cfg-refresh-rate-hint">Monitor Hz (e.g. 60, 120, 144)</span>
                     </div>
                     <div class="field">
                       <label for="cfg-video-device">Video device ID</label>
-                      <input type="number" id="cfg-video-device" min="0" step="1" class="tabular-nums" required />
+                      <input type="number" id="cfg-video-device" min="0" max="4294967295" step="1" class="tabular-nums" aria-describedby="cfg-video-device-hint" required />
+                      <span class="field-hint" id="cfg-video-device-hint">0 = Primary display adapter (D3D9 index)</span>
                     </div>
                     <div class="field">
-                      <label for="cfg-multisample">Multisample quality</label>
-                      <input type="number" id="cfg-multisample" min="0" step="1" class="tabular-nums" required />
+                      <label for="cfg-multisample">Anti-Aliasing (FSAA / MSAA)</label>
+                      <select id="cfg-multisample" class="tabular-nums" required>
+                        <option value="0">Off (0)</option>
+                        <option value="2">2x MSAA (2)</option>
+                        <option value="4">4x MSAA (4)</option>
+                      </select>
                     </div>
                     <div class="field">
                       <label for="cfg-language-id">Language ID</label>
-                      <input type="number" id="cfg-language-id" min="0" step="1" class="tabular-nums" required />
+                      <select id="cfg-language-id" class="tabular-nums" required>
+                        <option value="9">English (9)</option>
+                        <option value="7">German (7)</option>
+                        <option value="12">French (12)</option>
+                        <option value="16">Italian (16)</option>
+                        <option value="10">Spanish (10)</option>
+                      </select>
                     </div>
                   </div>
 
@@ -301,22 +315,27 @@
                   <div class="form-grid-3">
                     <div class="field">
                       <label for="cfg-audio-device">Audio device ID</label>
-                      <input type="number" id="cfg-audio-device" min="0" step="1" class="tabular-nums" required />
+                      <input type="number" id="cfg-audio-device" min="0" max="4294967295" step="1" class="tabular-nums" aria-describedby="cfg-audio-device-hint" required />
+                      <span class="field-hint" id="cfg-audio-device-hint">0 = Default Windows audio device</span>
                     </div>
                     <div class="field">
                       <label for="cfg-voices">Voices</label>
-                      <input type="number" id="cfg-voices" min="0" step="1" class="tabular-nums" required />
+                      <select id="cfg-voices" class="tabular-nums" required>
+                        <option value="16">16</option>
+                        <option value="32">32 (Default)</option>
+                        <option value="64">64</option>
+                      </select>
                     </div>
                     <div class="field">
                       <label for="cfg-speakers">Speakers</label>
-                      <input type="text" id="cfg-speakers" list="speakers-presets" required />
-                      <datalist id="speakers-presets">
-                        <option value="Stereo"></option>
-                        <option value="5.1"></option>
-                        <option value="7.1"></option>
-                        <option value="Headphones"></option>
-                        <option value="Mono"></option>
-                      </datalist>
+                      <select id="cfg-speakers" required>
+                        <option value="Mono">Mono</option>
+                        <option value="Stereo">Stereo</option>
+                        <option value="Headphones">Headphones</option>
+                        <option value="Surround">Surround</option>
+                        <option value="5.1">5.1</option>
+                        <option value="7.1">7.1</option>
+                      </select>
                     </div>
                   </div>
                   <div class="checkbox-grid">

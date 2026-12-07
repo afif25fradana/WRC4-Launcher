@@ -1063,6 +1063,22 @@ function renderCpuSection() {
   }
 }
 
+function setSelectValueWithFallback(selectEl, rawValue, formatCustomLabel) {
+  const value = String(rawValue);
+  for (const staleOption of selectEl.querySelectorAll('option[data-custom="true"]')) {
+    staleOption.remove();
+  }
+  const hasOption = Array.from(selectEl.options).some((opt) => opt.value === value);
+  if (!hasOption) {
+    const label = typeof formatCustomLabel === "function" ? formatCustomLabel(value) : "Custom (" + value + ")";
+    const customOption = el("option", null, label);
+    customOption.value = value;
+    customOption.dataset.custom = "true";
+    selectEl.appendChild(customOption);
+  }
+  selectEl.value = value;
+}
+
 function syncConfigFormFromDraft() {
   const d = state.configDraft;
   dom.cfgReadOnly.checked = Boolean(state.configReadOnlyDraft);
@@ -1070,15 +1086,15 @@ function syncConfigFormFromDraft() {
   dom.cfgHeight.value = String(d.height);
   dom.cfgRefreshRate.value = String(d.refreshRate);
   dom.cfgVideoDevice.value = String(d.videoDeviceId);
-  dom.cfgMultisample.value = String(d.multisampleQuality);
-  dom.cfgLanguageId.value = String(d.languageId);
+  setSelectValueWithFallback(dom.cfgMultisample, d.multisampleQuality, (v) => "Custom (" + v + ")");
+  setSelectValueWithFallback(dom.cfgLanguageId, d.languageId, (v) => "Custom (ID " + v + ")");
   dom.cfgWideScreen.checked = Boolean(d.wideScreen);
   dom.cfgWindowed.checked = Boolean(d.windowed);
   dom.cfgTripleMonitor.checked = Boolean(d.tripleMonitor);
   dom.cfgVSync.checked = Boolean(d.vSync);
   dom.cfgAudioDevice.value = String(d.audioDeviceId);
-  dom.cfgVoices.value = String(d.voices);
-  dom.cfgSpeakers.value = String(d.speakers);
+  setSelectValueWithFallback(dom.cfgVoices, d.voices, (v) => "Custom (" + v + ")");
+  setSelectValueWithFallback(dom.cfgSpeakers, d.speakers, (v) => "Custom (" + v + ")");
   dom.cfgMute.checked = Boolean(d.mute);
 }
 
@@ -1945,19 +1961,16 @@ async function handleBrowseGameDir() {
   }
 }
 
-function parseIntField(inputEl, label, minValue) {
+function parseIntField(inputEl, label, minValue, maxValue = 4294967295) {
   const raw = inputEl.value.trim();
   if (!/^-?\d+$/.test(raw)) {
     return { ok: false, error: label + " must be a whole number." };
   }
   const num = Number(raw);
-  if (!Number.isSafeInteger(num) || num < minValue) {
+  if (!Number.isSafeInteger(num) || num < minValue || num > maxValue) {
     return {
       ok: false,
-      error:
-        minValue > 0
-          ? label + " must be at least " + minValue + "."
-          : label + " must be " + minValue + " or greater.",
+      error: `${label} must be between ${minValue} and ${maxValue}.`,
     };
   }
   return { ok: true, value: num };
@@ -1976,7 +1989,7 @@ function readAndValidateConfigDraft() {
   const videoDevRes = parseIntField(dom.cfgVideoDevice, "Video device ID", 0);
   if (!videoDevRes.ok) return videoDevRes;
 
-  const msaaRes = parseIntField(dom.cfgMultisample, "Multisample quality", 0);
+  const msaaRes = parseIntField(dom.cfgMultisample, "Anti-Aliasing (FSAA / MSAA)", 0);
   if (!msaaRes.ok) return msaaRes;
 
   const langRes = parseIntField(dom.cfgLanguageId, "Language ID", 0);

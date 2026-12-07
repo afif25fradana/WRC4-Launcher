@@ -1012,6 +1012,12 @@ form > .panel-section + .panel-section {
   cursor: not-allowed;
 }
 
+.field-hint {
+  font-size: var(--text-caption);
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
 .checkbox-grid {
   display: flex;
   flex-wrap: wrap;

@@ -665,7 +665,7 @@ where
         download::verify_sha256_hex(&extracted.bytes, known_sha)?;
     }
 
-    let conf_text = render_dxvk_conf(&settings)?;
+    let conf_text = update_dxvk_conf_preserving(&game_dir.join("dxvk.conf"), &settings)?;
     let rollback = D3d9Rollback::prepare(&game_dir)?;
     write_bytes_atomic(&d3d9_target, &extracted.bytes, ErrorCode::Win32ApiError)?;
 
@@ -2134,6 +2134,93 @@ mod tests {
         .expect("remove dgvoodoo2");
         assert_eq!(removed.selected_gpu.as_ref(), Some(&preferred_gpu));
         assert_eq!(removed.dxvk_hud, DxvkHudPreset::Full);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_dxvk_reinstall_preserves_existing_dxvk_conf_comments_and_custom_keys() {
+        let dir = unique_temp_dir("dxvk_reinstall_preserve");
+        let game_dir = dir.join("game");
+        std::fs::create_dir_all(&game_dir).expect("mkdir");
+        let settings_path = dir.join("settings.json");
+
+        let state = AppState::new();
+        state.set_game_dir(game_dir.clone()).expect("pin game_dir");
+
+        let old_dll = b"old-d3d9-wrapper";
+        std::fs::write(game_dir.join("d3d9.dll"), old_dll).expect("seed d3d9.dll");
+        let initial_conf = "# user note\n; semi note\nd3d9.maxFrameRate = 30\nd3d9.customFlag = True\nd3d9.maxFrameRate = 45\nd3d9.dpiAware = False\n";
+        std::fs::write(game_dir.join("dxvk.conf"), initial_conf).expect("seed dxvk.conf");
+
+        let dll_payload = minimal_pe(0x014C, 0x010B);
+        let pinned_entry = catalog::catalog_entry(DxvkVersionId::V2_7_1);
+        let (tar_bytes, tar_sha) = make_dxvk_tarball(pinned_entry.archive_d3d9_entry, &dll_payload);
+        let test_entry = catalog::DxvkCatalogEntry {
+            tarball_sha256: &tar_sha,
+            ..*pinned_entry
+        };
+
+        let updated_settings = DxvkSettings {
+            max_frame_rate: 120,
+            present_interval: 1,
+            dpi_aware: true,
+            allow_fse: false,
+            enable_graphics_pipeline_library: GraphicsPipelineLibraryMode::False,
+        };
+
+        let installed = install_dxvk_from_entry(
+            &state,
+            &test_entry,
+            updated_settings,
+            true,
+            &settings_path,
+            |_| Ok(tar_bytes.clone()),
+            fake_vulkan_available(),
+            || Ok(false),
+        )
+        .expect("reinstall dxvk");
+        assert_eq!(
+            installed.active_wrapper,
+            ActiveWrapper::Dxvk {
+                version: DxvkVersionId::V2_7_1
+            }
+        );
+
+        let saved = std::fs::read_to_string(game_dir.join("dxvk.conf")).expect("read dxvk.conf");
+        assert!(saved.contains("# user note\r\n"));
+        assert!(saved.contains("; semi note\r\n"));
+        assert!(saved.contains("d3d9.customFlag = True\r\n"));
+        assert_eq!(saved.matches("d3d9.maxFrameRate =").count(), 1);
+        assert!(saved.contains("d3d9.maxFrameRate = 120\r\n"));
+        assert!(saved.contains("d3d9.presentInterval = 1\r\n"));
+        assert!(saved.contains("d3d9.dpiAware = True\r\n"));
+        assert!(saved.contains("dxvk.allowFse = False\r\n"));
+        assert!(saved.contains("dxvk.enableGraphicsPipelineLibrary = False\r\n"));
+        assert_eq!(
+            std::fs::read(game_dir.join("d3d9.dll")).expect("read new d3d9.dll"),
+            dll_payload
+        );
+
+        // Invalid UTF-8 in existing dxvk.conf fails loud before touching d3d9.dll.
+        std::fs::write(game_dir.join("d3d9.dll"), old_dll).expect("reseed d3d9.dll");
+        std::fs::write(game_dir.join("dxvk.conf"), [0xFF, 0xFE, 0x00]).expect("write bad utf8");
+        let err = install_dxvk_from_entry(
+            &state,
+            &test_entry,
+            DxvkSettings::default(),
+            true,
+            &settings_path,
+            |_| Ok(tar_bytes.clone()),
+            fake_vulkan_available(),
+            || Ok(false),
+        )
+        .expect_err("invalid utf8 dxvk.conf must fail loud");
+        assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+        assert_eq!(
+            std::fs::read(game_dir.join("d3d9.dll")).expect("d3d9.dll untouched"),
+            old_dll
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
