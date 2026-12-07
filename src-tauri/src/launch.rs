@@ -19,6 +19,7 @@ use windows::core::{PCWSTR, PWSTR};
 use crate::AppState;
 use crate::dto::{
     ActiveWrapper, AffinityMode, CpuTopology, DefaultAffinityMode, DxvkHudPreset, LaunchResult,
+    PostLaunchBehavior,
 };
 use crate::error::{ErrorCode, LauncherError};
 use crate::game_detect::WRC4_APP_ID;
@@ -437,6 +438,58 @@ pub async fn launch_wrc4(
         launch_wrc4_with(&state, affinity_mode, &settings_path)
     })
     .await
+}
+
+pub(crate) fn set_post_launch_behavior_with(
+    settings_path: &Path,
+    behavior: PostLaunchBehavior,
+) -> Result<PostLaunchBehavior, LauncherError> {
+    let mut current = settings::load_or_recover_corrupt_from_path(settings_path)?;
+    current.post_launch_behavior = behavior;
+    settings::save_to_path(settings_path, &current)?;
+    Ok(behavior)
+}
+
+#[tauri::command]
+pub async fn set_post_launch_behavior(
+    behavior: PostLaunchBehavior,
+) -> Result<PostLaunchBehavior, LauncherError> {
+    crate::run_blocking(move || {
+        let settings_path = settings::default_settings_path()?;
+        set_post_launch_behavior_with(&settings_path, behavior)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn apply_post_launch_behavior(app: tauri::AppHandle) -> Result<(), LauncherError> {
+    let settings_path = settings::default_settings_path()?;
+    let behavior = crate::run_blocking(move || {
+        settings::load_from_path(&settings_path).map(|s| s.post_launch_behavior)
+    })
+    .await?;
+
+    match behavior {
+        PostLaunchBehavior::KeepOpen => Ok(()),
+        PostLaunchBehavior::Minimize => {
+            if let Some(win) = app.get_webview_window("main") {
+                win.minimize().map_err(|err| {
+                    LauncherError::new(ErrorCode::Win32ApiError, "Failed to minimize window")
+                        .with_detail(err.to_string())
+                })?;
+            }
+            Ok(())
+        }
+        PostLaunchBehavior::Close => {
+            if let Some(win) = app.get_webview_window("main") {
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let _ = win.close();
+                });
+            }
+            Ok(())
+        }
+    }
 }
 
 pub(crate) fn resolve_effective_affinity(
@@ -1249,6 +1302,34 @@ mod tests {
         assert_eq!(stale_err.code, ErrorCode::VulkanUnavailable);
         assert!(stale_err.message.contains("Auto"));
         assert!(stale_err.message.contains("Tab 03"));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn set_post_launch_behavior_persists_all_variants() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "wrc4_post_launch_behavior_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let settings_path = temp_dir.join("settings.json");
+
+        for mode in [
+            PostLaunchBehavior::KeepOpen,
+            PostLaunchBehavior::Minimize,
+            PostLaunchBehavior::Close,
+        ] {
+            let returned =
+                set_post_launch_behavior_with(&settings_path, mode).expect("persist behavior");
+            assert_eq!(returned, mode);
+            let loaded = settings::load_from_path(&settings_path).expect("reload settings");
+            assert_eq!(loaded.post_launch_behavior, mode);
+        }
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

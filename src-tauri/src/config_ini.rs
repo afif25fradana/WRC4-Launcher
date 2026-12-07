@@ -269,6 +269,12 @@ fn validate_config_for_write(config: &Wrc4Config) -> Result<(), LauncherError> {
             "Width, Height, and RefreshRate must be greater than zero",
         ));
     }
+    if !matches!(config.multisample_quality, 0 | 2 | 4 | 6) {
+        return Err(LauncherError::new(
+            ErrorCode::ConfigWriteFailed,
+            "MultisampleQuality must be 0, 2, 4, or 6",
+        ));
+    }
     if config.speakers.chars().any(char::is_control) {
         return Err(LauncherError::new(
             ErrorCode::ConfigWriteFailed,
@@ -951,6 +957,39 @@ mod tests {
                 .code,
             ErrorCode::ConfigWriteFailed
         );
+    }
+
+    #[test]
+    fn validate_config_for_write_rejects_invalid_multisample_quality_while_parse_allows_any_u32() {
+        let (_, base) = parse_config_ini(VANILLA_247_BYTES).expect("parse");
+
+        for valid in [0_u32, 2, 4, 6] {
+            let cfg = Wrc4Config {
+                multisample_quality: valid,
+                ..base.clone()
+            };
+            assert!(
+                validate_config_for_write(&cfg).is_ok(),
+                "MultisampleQuality={valid} should be valid"
+            );
+        }
+
+        for invalid in [1_u32, 3, 5, 8] {
+            let cfg = Wrc4Config {
+                multisample_quality: invalid,
+                ..base.clone()
+            };
+            assert_eq!(
+                validate_config_for_write(&cfg)
+                    .expect_err(&format!("MultisampleQuality={invalid} should fail"))
+                    .code,
+                ErrorCode::ConfigWriteFailed
+            );
+        }
+
+        let odd_ini = b"[Language]\r\nLanguageID=1\r\n[Video Configuration]\r\nDeviceID=0\r\nWideScreen=1\r\nWindowed=0\r\nTripleMonitor=0\r\nVSync=0\r\nMultisampleQuality=3\r\nWidth=800\r\nHeight=600\r\nRefreshRate=60\r\n[Audio Configuration]\r\nDeviceID=0\r\nVoices=32\r\nMute=0\r\nSpeakers=Stereo";
+        let (_, parsed_odd) = parse_config_ini(odd_ini).expect("parse odd MultisampleQuality");
+        assert_eq!(parsed_odd.multisample_quality, 3);
     }
 
     #[test]

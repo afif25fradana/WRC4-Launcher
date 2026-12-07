@@ -6,6 +6,7 @@ pub mod firewall;
 pub mod game_detect;
 pub mod graphics;
 pub mod launch;
+pub mod save_snapshots;
 pub mod settings;
 pub mod staging;
 pub mod win32_raii;
@@ -475,6 +476,12 @@ pub fn run() {
             firewall::apply_firewall_rules,
             launch::probe_cpu_topology,
             launch::launch_wrc4,
+            launch::set_post_launch_behavior,
+            launch::apply_post_launch_behavior,
+            save_snapshots::list_save_snapshots,
+            save_snapshots::create_save_snapshot,
+            save_snapshots::restore_save_snapshot,
+            save_snapshots::delete_save_snapshot,
             staging::get_staging_status,
             staging::stage_mod_file,
             staging::restore_vanilla_file,

@@ -231,6 +231,85 @@
                 </div>
                 <div id="asi-notice" class="notice-slot" role="status" aria-live="polite"></div>
               </section>
+
+              <section class="panel-section" id="post-launch-section">
+                <div class="section-header">
+                  <h2>Launcher behavior on game start</h2>
+                  <span id="post-launch-badge" class="badge badge-info">Keep open</span>
+                </div>
+                <p class="section-desc">
+                  Choose what WRC 4 Launcher does after <code class="mono">WRC4.exe</code> starts successfully.
+                </p>
+                <fieldset class="radio-group" id="post-launch-fieldset">
+                  <legend class="sr-only">Post-launch launcher behavior</legend>
+                  <label class="radio-option" for="post-launch-keep-open">
+                    <input type="radio" id="post-launch-keep-open" name="postLaunchBehavior" value="KeepOpen" checked />
+                    <span class="radio-option-text">
+                      <span class="radio-option-title">Keep launcher open</span>
+                      <span class="radio-option-hint">Stay visible so you can monitor launch status or adjust settings.</span>
+                    </span>
+                  </label>
+                  <label class="radio-option" for="post-launch-minimize">
+                    <input type="radio" id="post-launch-minimize" name="postLaunchBehavior" value="Minimize" />
+                    <span class="radio-option-text">
+                      <span class="radio-option-title">Minimize to taskbar</span>
+                      <span class="radio-option-hint">Minimize the launcher window once the game process is running.</span>
+                    </span>
+                  </label>
+                  <label class="radio-option" for="post-launch-close">
+                    <input type="radio" id="post-launch-close" name="postLaunchBehavior" value="Close" />
+                    <span class="radio-option-text">
+                      <span class="radio-option-title">Close launcher</span>
+                      <span class="radio-option-hint">Exit the launcher automatically after the game starts.</span>
+                    </span>
+                  </label>
+                </fieldset>
+                <div id="post-launch-notice" class="notice-slot" role="status" aria-live="polite"></div>
+              </section>
+
+              <section class="panel-section" id="save-snapshots-section">
+                <div class="section-header">
+                  <h2>Save snapshots</h2>
+                  <span id="save-snapshots-count-badge" class="badge badge-info tabular-nums">0 snapshots</span>
+                </div>
+                <dl class="kv-grid">
+                  <div class="kv-row">
+                    <dt>Live save folder</dt>
+                    <dd><span id="save-snapshots-live-dir" class="mono path-text">Detecting...</span></dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>Snapshot store</dt>
+                    <dd><span id="save-snapshots-store-dir" class="mono path-text">Detecting...</span></dd>
+                  </div>
+                </dl>
+                <div id="save-snapshots-cloud-warning" class="banner-slot" hidden></div>
+                <div class="snapshot-toolbar">
+                  <div class="field snapshot-label-field">
+                    <label for="save-snapshot-label">Snapshot label (optional)</label>
+                    <input type="text" id="save-snapshot-label" maxlength="64" placeholder="e.g. Before Monte Carlo" />
+                  </div>
+                  <button type="button" class="btn btn-secondary" id="btn-create-save-snapshot">
+                    <svg class="icon" aria-hidden="true"><use href="#icon-save"></use></svg>
+                    <span class="btn-label">Create snapshot</span>
+                  </button>
+                </div>
+                <div class="table-wrap snapshot-table-wrap">
+                  <table class="data-table snapshot-table">
+                    <caption class="sr-only">Save snapshots</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">Snapshot</th>
+                        <th scope="col">Created (UTC)</th>
+                        <th scope="col">Size</th>
+                        <th scope="col">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody id="save-snapshots-tbody"></tbody>
+                  </table>
+                  <p id="save-snapshots-empty-state" class="empty-state" hidden></p>
+                </div>
+                <div id="save-snapshots-notice" class="notice-slot" role="status" aria-live="polite"></div>
+              </section>
             </div>
 
             <!-- View 2: Display & Config -->
@@ -238,6 +317,7 @@
               <div id="config-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
               <div id="config-readonly-warning" class="banner-slot" hidden></div>
               <div id="config-cloud-warning" class="banner-slot" hidden></div>
+              <div id="config-tuning-advisory" class="banner-slot" hidden></div>
 
               <form id="config-form" novalidate>
                 <section class="panel-section">
@@ -482,7 +562,18 @@
                       <option value="Full">Full</option>
                     </select>
                   </div>
+                  <div class="field">
+                    <label for="dxvk-sampler-anisotropy">Anisotropic filtering (d3d9.samplerAnisotropy)</label>
+                    <select id="dxvk-sampler-anisotropy" class="tabular-nums">
+                      <option value="-1">Application controlled (-1)</option>
+                      <option value="0">Off (0)</option>
+                      <option value="4">4x</option>
+                      <option value="8">8x</option>
+                      <option value="16">16x</option>
+                    </select>
+                  </div>
                 </div>
+                <div id="dxvk-fps-advisory" class="banner-slot" hidden></div>
 
                 <div class="checkbox-grid">
                   <label class="checkbox-row" for="dxvk-dpi-aware">

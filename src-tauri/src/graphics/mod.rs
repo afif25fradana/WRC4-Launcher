@@ -56,6 +56,12 @@ pub fn validate_dxvk_settings(settings: &DxvkSettings) -> Result<(), LauncherErr
             "presentInterval must be -1, 0, 1, or 2",
         ));
     }
+    if settings.sampler_anisotropy != -1 && !(0..=16).contains(&settings.sampler_anisotropy) {
+        return Err(LauncherError::new(
+            ErrorCode::ConfigWriteFailed,
+            "samplerAnisotropy must be -1 (game default) or between 0 and 16",
+        ));
+    }
     Ok(())
 }
 
@@ -70,8 +76,8 @@ pub fn render_dxvk_conf(settings: &DxvkSettings) -> Result<String, LauncherError
     };
 
     Ok(format!(
-        "d3d9.maxFrameRate = {}\r\nd3d9.presentInterval = {}\r\nd3d9.dpiAware = {dpi_aware}\r\ndxvk.allowFse = {allow_fse}\r\ndxvk.enableGraphicsPipelineLibrary = {gpl}\r\n",
-        settings.max_frame_rate, settings.present_interval
+        "d3d9.maxFrameRate = {}\r\nd3d9.presentInterval = {}\r\nd3d9.dpiAware = {dpi_aware}\r\ndxvk.allowFse = {allow_fse}\r\ndxvk.enableGraphicsPipelineLibrary = {gpl}\r\nd3d9.samplerAnisotropy = {}\r\n",
+        settings.max_frame_rate, settings.present_interval, settings.sampler_anisotropy
     ))
 }
 
@@ -99,7 +105,7 @@ fn update_dxvk_conf_preserving(
         GraphicsPipelineLibraryMode::True => "True",
         GraphicsPipelineLibraryMode::False => "False",
     };
-    let managed: [(&str, String); 5] = [
+    let managed: [(&str, String); 6] = [
         ("d3d9.maxFrameRate", settings.max_frame_rate.to_string()),
         (
             "d3d9.presentInterval",
@@ -108,10 +114,14 @@ fn update_dxvk_conf_preserving(
         ("d3d9.dpiAware", dpi_aware.to_string()),
         ("dxvk.allowFse", allow_fse.to_string()),
         ("dxvk.enableGraphicsPipelineLibrary", gpl.to_string()),
+        (
+            "d3d9.samplerAnisotropy",
+            settings.sampler_anisotropy.to_string(),
+        ),
     ];
 
     let lines: Vec<&str> = content.lines().collect();
-    let mut last_idx: [Option<usize>; 5] = [None; 5];
+    let mut last_idx: [Option<usize>; 6] = [None; 6];
     let mut line_managed_idx: Vec<Option<usize>> = vec![None; lines.len()];
 
     for (idx, line) in lines.iter().enumerate() {
@@ -196,6 +206,11 @@ fn parse_dxvk_conf(raw: &str) -> DxvkSettings {
                     cfg.enable_graphics_pipeline_library = GraphicsPipelineLibraryMode::True;
                 } else if val.eq_ignore_ascii_case("false") {
                     cfg.enable_graphics_pipeline_library = GraphicsPipelineLibraryMode::False;
+                }
+            }
+            "d3d9.samplerAnisotropy" => {
+                if let Ok(parsed) = val.parse::<i32>() {
+                    cfg.sampler_anisotropy = parsed;
                 }
             }
             _ => {}
@@ -1172,6 +1187,7 @@ mod tests {
             dpi_aware: true,
             allow_fse: true,
             enable_graphics_pipeline_library: GraphicsPipelineLibraryMode::False,
+            sampler_anisotropy: -1,
         };
         let conf = render_dxvk_conf(&valid).expect("render dxvk.conf");
         assert!(conf.contains("\r\n"));
@@ -1311,6 +1327,7 @@ mod tests {
             dpi_aware: true,
             allow_fse: true,
             enable_graphics_pipeline_library: GraphicsPipelineLibraryMode::True,
+            sampler_anisotropy: 8,
         };
         save_dxvk_config_with(&state, custom.clone(), &settings_path, || Ok(false))
             .expect("save dxvk config");
@@ -1447,9 +1464,30 @@ mod tests {
             })
             .is_err()
         );
+        for aniso in [-1, 0, 4, 8, 16] {
+            assert!(
+                validate_dxvk_settings(&DxvkSettings {
+                    sampler_anisotropy: aniso,
+                    ..DxvkSettings::default()
+                })
+                .is_ok(),
+                "samplerAnisotropy={aniso} should be valid"
+            );
+        }
+        for bad_aniso in [-2, 17] {
+            assert_eq!(
+                validate_dxvk_settings(&DxvkSettings {
+                    sampler_anisotropy: bad_aniso,
+                    ..DxvkSettings::default()
+                })
+                .expect_err("invalid samplerAnisotropy must fail")
+                .code,
+                ErrorCode::ConfigWriteFailed
+            );
+        }
 
         let parsed = parse_dxvk_conf(
-            "# comment\r\n; another\r\ninvalid_line\r\nd3d9.maxFrameRate = not_a_num\r\nd3d9.presentInterval = 2\r\nd3d9.dpiAware = fAlSe\r\ndxvk.allowFse = TRUE\r\ndxvk.enableGraphicsPipelineLibrary = aUtO\r\n",
+            "# comment\r\n; another\r\ninvalid_line\r\nd3d9.maxFrameRate = not_a_num\r\nd3d9.presentInterval = 2\r\nd3d9.dpiAware = fAlSe\r\ndxvk.allowFse = TRUE\r\ndxvk.enableGraphicsPipelineLibrary = aUtO\r\nd3d9.samplerAnisotropy = 16\r\n",
         );
         assert_eq!(
             parsed.max_frame_rate,
@@ -1462,6 +1500,10 @@ mod tests {
             parsed.enable_graphics_pipeline_library,
             GraphicsPipelineLibraryMode::Auto
         );
+        assert_eq!(parsed.sampler_anisotropy, 16);
+
+        let legacy_parsed = parse_dxvk_conf("d3d9.maxFrameRate = 60\r\n");
+        assert_eq!(legacy_parsed.sampler_anisotropy, -1);
     }
 
     #[test]
@@ -2167,6 +2209,7 @@ mod tests {
             dpi_aware: true,
             allow_fse: false,
             enable_graphics_pipeline_library: GraphicsPipelineLibraryMode::False,
+            sampler_anisotropy: -1,
         };
 
         let installed = install_dxvk_from_entry(
@@ -2197,6 +2240,7 @@ mod tests {
         assert!(saved.contains("d3d9.dpiAware = True\r\n"));
         assert!(saved.contains("dxvk.allowFse = False\r\n"));
         assert!(saved.contains("dxvk.enableGraphicsPipelineLibrary = False\r\n"));
+        assert!(saved.contains("d3d9.samplerAnisotropy = -1\r\n"));
         assert_eq!(
             std::fs::read(game_dir.join("d3d9.dll")).expect("read new d3d9.dll"),
             dll_payload

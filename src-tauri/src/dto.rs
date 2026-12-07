@@ -18,6 +18,8 @@ pub struct EnvironmentStatus {
     pub steam_running: bool,
     pub steam_cloud_active: bool,
     pub steam_cloud_warning: Option<String>,
+    #[serde(default)]
+    pub post_launch_behavior: PostLaunchBehavior,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +65,10 @@ pub enum GraphicsPipelineLibraryMode {
     False,
 }
 
+fn default_sampler_anisotropy() -> i32 {
+    -1
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DxvkSettings {
@@ -71,6 +77,8 @@ pub struct DxvkSettings {
     pub dpi_aware: bool,
     pub allow_fse: bool,
     pub enable_graphics_pipeline_library: GraphicsPipelineLibraryMode,
+    #[serde(default = "default_sampler_anisotropy")]
+    pub sampler_anisotropy: i32,
 }
 
 impl Default for DxvkSettings {
@@ -81,6 +89,7 @@ impl Default for DxvkSettings {
             dpi_aware: true,
             allow_fse: false,
             enable_graphics_pipeline_library: GraphicsPipelineLibraryMode::Auto,
+            sampler_anisotropy: default_sampler_anisotropy(),
         }
     }
 }
@@ -240,6 +249,44 @@ pub struct StagingStatus {
     pub entries: Vec<StagingEntry>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PostLaunchBehavior {
+    #[default]
+    KeepOpen,
+    Minimize,
+    Close,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSnapshotFileEntry {
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSnapshotInfo {
+    pub id: String,
+    pub label: String,
+    pub created_at_utc: String,
+    pub file_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSnapshotStatus {
+    pub live_save_dir: String,
+    pub snapshots_dir: String,
+    pub live_file_count: usize,
+    pub live_total_bytes: u64,
+    pub steam_cloud_active: bool,
+    pub steam_cloud_warning: Option<String>,
+    pub snapshots: Vec<SaveSnapshotInfo>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,9 +303,16 @@ mod tests {
                 "presentInterval": 1,
                 "dpiAware": true,
                 "allowFse": false,
-                "enableGraphicsPipelineLibrary": "Auto"
+                "enableGraphicsPipelineLibrary": "Auto",
+                "samplerAnisotropy": -1
             })
         );
+
+        let legacy: DxvkSettings = serde_json::from_str(
+            r#"{"maxFrameRate":120,"presentInterval":0,"dpiAware":false,"allowFse":true,"enableGraphicsPipelineLibrary":"True"}"#,
+        )
+        .expect("deserialize legacy DxvkSettings without samplerAnisotropy");
+        assert_eq!(legacy.sampler_anisotropy, -1);
     }
 
     #[test]
@@ -347,6 +401,7 @@ mod tests {
             steam_running: true,
             steam_cloud_active: false,
             steam_cloud_warning: None,
+            post_launch_behavior: PostLaunchBehavior::Minimize,
         };
         assert_eq!(
             serde_json::to_value(env_status).expect("serialize EnvironmentStatus"),
@@ -358,7 +413,43 @@ mod tests {
                 "configIsReadOnly": false,
                 "steamRunning": true,
                 "steamCloudActive": false,
-                "steamCloudWarning": null
+                "steamCloudWarning": null,
+                "postLaunchBehavior": "Minimize"
+            })
+        );
+
+        let snapshot_status = SaveSnapshotStatus {
+            live_save_dir: r"C:\Users\Test\AppData\Roaming\Milestone\WRC4".to_string(),
+            snapshots_dir: r"C:\Users\Test\AppData\Roaming\WRC4-Launcher\save_snapshots"
+                .to_string(),
+            live_file_count: 2,
+            live_total_bytes: 1024,
+            steam_cloud_active: true,
+            steam_cloud_warning: Some("Cloud active".to_string()),
+            snapshots: vec![SaveSnapshotInfo {
+                id: "20261207-131542-pre-mod".to_string(),
+                label: "Pre-mod backup".to_string(),
+                created_at_utc: "2026-12-07T13:15:42Z".to_string(),
+                file_count: 2,
+                total_bytes: 1024,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(snapshot_status).expect("serialize SaveSnapshotStatus"),
+            json!({
+                "liveSaveDir": r"C:\Users\Test\AppData\Roaming\Milestone\WRC4",
+                "snapshotsDir": r"C:\Users\Test\AppData\Roaming\WRC4-Launcher\save_snapshots",
+                "liveFileCount": 2,
+                "liveTotalBytes": 1024,
+                "steamCloudActive": true,
+                "steamCloudWarning": "Cloud active",
+                "snapshots": [{
+                    "id": "20261207-131542-pre-mod",
+                    "label": "Pre-mod backup",
+                    "createdAtUtc": "2026-12-07T13:15:42Z",
+                    "fileCount": 2,
+                    "totalBytes": 1024
+                }]
             })
         );
 

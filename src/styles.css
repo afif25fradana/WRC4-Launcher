@@ -557,7 +557,8 @@ form > .panel-section + .panel-section {
   margin-top: 10px;
 }
 
-.kv-grid + .banner-slot:not([hidden]) {
+.kv-grid + .banner-slot:not([hidden]),
+.dxvk-grid + .banner-slot:not([hidden]) {
   margin-top: 12px;
 }
 
@@ -1182,6 +1183,41 @@ form > .panel-section + .panel-section {
   white-space: nowrap;
 }
 
+/* Save Snapshots */
+
+.snapshot-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.snapshot-label-field {
+  flex: 1 1 220px;
+  max-width: 380px;
+}
+
+.snapshot-table-wrap {
+  margin-top: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+}
+
+.snapshot-table td:last-child {
+  width: 1%;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.snapshot-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* Mod Staging View */
 
 .staging-view:not([hidden]) {
@@ -1488,9 +1524,19 @@ form > .panel-section + .panel-section {
   }
 
   .readiness-table td:first-child,
-  .readiness-table td:last-child {
+  .readiness-table td:last-child,
+  .snapshot-table td:last-child {
     width: auto;
     white-space: normal;
+  }
+
+  .snapshot-actions {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+
+  .snapshot-label-field {
+    max-width: none;
   }
 
   .readiness-table .badge {

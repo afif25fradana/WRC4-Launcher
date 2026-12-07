@@ -34,7 +34,7 @@ Implementation reference for `WRC4-Launcher` (`v0.1.2`). Cargo and Tauri manifes
 
 ## 2. IPC Surface, Trust Boundaries & Frontend State Machine
 
-### 22 Registered Tauri Commands (`src-tauri/src/lib.rs`)
+### 28 Registered Tauri Commands (`src-tauri/src/lib.rs`)
 
 All commands execute blocking filesystem, network, Win32, or COM work inside `run_blocking` (`tauri::async_runtime::spawn_blocking`) and map thread panics to `ErrorCode::Win32ApiError`:
 
@@ -55,6 +55,12 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 | | `apply_firewall_rules(enable)` | `FirewallStatus` |
 | | `probe_cpu_topology` | `CpuTopology` |
 | | `launch_wrc4(affinity_mode)` | `LaunchResult` |
+| | `set_post_launch_behavior(behavior)` | `PostLaunchBehavior` |
+| | `apply_post_launch_behavior` | `()` |
+| Save Snapshots | `list_save_snapshots` | `SaveSnapshotStatus` |
+| | `create_save_snapshot(label)` | `SaveSnapshotStatus` |
+| | `restore_save_snapshot(snapshot_id)` | `SaveSnapshotStatus` |
+| | `delete_save_snapshot(snapshot_id)` | `SaveSnapshotStatus` |
 | Mod Staging | `get_staging_status` | `StagingStatus` |
 | | `stage_mod_file(target_relative_path, mod_source_path)` | `StagingStatus` |
 | | `restore_vanilla_file(target_relative_path)` | `StagingStatus` |
@@ -63,9 +69,9 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 | | `set_skip_stock_dialog(enabled)` | `bool` |
 | | `remove_asi_proxy(confirm_unknown)` | `AsiStatus` |
 
-- **DTO & settings serialization (`dto.rs`, `settings.rs`)**: All DTO structs use `#[serde(rename_all = "camelCase")]`; enums serialize in `PascalCase` (`ActiveWrapper::Dxvk { version }` is externally tagged). Persistent preferences live in `%APPDATA%\WRC4-Launcher\settings.json` (`SETTINGS_SCHEMA_VERSION = 1`), including `selectedGpu` and `dxvkHud` (with `#[serde(default)]` backward compatibility for `v0.1.1` configs), with automatic recovery that moves unreadable or mismatched schema files to `settings.json.corrupt` when setting a manual game directory.
-- **23 `ErrorCode` variants (`error.rs`)**: Serialized as `SCREAMING_SNAKE_CASE` inside `ErrorPayload { code, message, detail, recoverable }`:
-  `GAME_NOT_FOUND`, `INVALID_GAME_DIR`, `CONFIG_NOT_FOUND`, `CONFIG_PARSE_FAILED`, `CONFIG_WRITE_FAILED`, `NETWORK_FAILED`, `HASH_MISMATCH`, `ARCHIVE_INVALID`, `WRAPPER_CONFLICT`, `VULKAN_UNAVAILABLE`, `VULKAN_PROBE_FAILED`, `FIREWALL_ACCESS_DENIED`, `FIREWALL_ELEVATION_CANCELLED`, `FIREWALL_UPDATE_FAILED`, `STEAM_NOT_RUNNING`, `STAGING_VANILLA_MISMATCH`, `STAGING_CONFLICT`, `STAGING_IO_FAILED`, `GAME_RUNNING`, `WIN32_API_ERROR`, `NOT_FOUND`, `ASI_CONFLICT`, `ASI_UNAVAILABLE`.
+- **DTO & settings serialization (`dto.rs`, `settings.rs`)**: All DTO structs use `#[serde(rename_all = "camelCase")]`; enums serialize in `PascalCase` (`ActiveWrapper::Dxvk { version }` is externally tagged). Persistent preferences live in `%APPDATA%\WRC4-Launcher\settings.json` (`SETTINGS_SCHEMA_VERSION = 1`), including `selectedGpu`, `dxvkHud`, `postLaunchBehavior` (`PostLaunchBehavior::KeepOpen | Minimize | Close`, default `KeepOpen`), and `lastDxvkSettings.samplerAnisotropy` (default `-1`) with `#[serde(default)]` backward compatibility for earlier `settings.json` files, plus automatic recovery that moves unreadable or mismatched schema files to `settings.json.corrupt` when setting a manual game directory.
+- **25 `ErrorCode` variants (`error.rs`)**: Serialized as `SCREAMING_SNAKE_CASE` inside `ErrorPayload { code, message, detail, recoverable }`:
+  `GAME_NOT_FOUND`, `INVALID_GAME_DIR`, `CONFIG_NOT_FOUND`, `CONFIG_PARSE_FAILED`, `CONFIG_WRITE_FAILED`, `NETWORK_FAILED`, `HASH_MISMATCH`, `ARCHIVE_INVALID`, `WRAPPER_CONFLICT`, `VULKAN_UNAVAILABLE`, `VULKAN_PROBE_FAILED`, `FIREWALL_ACCESS_DENIED`, `FIREWALL_ELEVATION_CANCELLED`, `FIREWALL_UPDATE_FAILED`, `STEAM_NOT_RUNNING`, `STAGING_VANILLA_MISMATCH`, `STAGING_CONFLICT`, `STAGING_IO_FAILED`, `GAME_RUNNING`, `WIN32_API_ERROR`, `NOT_FOUND`, `ASI_CONFLICT`, `ASI_UNAVAILABLE`, `SAVE_SNAPSHOT_INVALID`, `SAVE_SNAPSHOT_IO_FAILED`.
 
 ### `AppState` Path Pinning & Path Validation (`lib.rs`)
 
@@ -79,7 +85,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 - **CSP**: `default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 - **Capabilities**: `capabilities/default.json` grants `"main"` window strictly `["core:default", "dialog:allow-open"]`.
 - **DOM & cloning**: `src/main.js` renders all dynamic content using `document.createElement`, `node.textContent`, and `replaceChildren` (zero `innerHTML`, `insertAdjacentHTML`, `outerHTML`, or `eval`), and clones draft state (`DEFAULT_WRC4_CONFIG`, `DEFAULT_DXVK_SETTINGS`, `configDraft`, `dxvkDraft`) via `structuredClone`.
-- **Async lock state machine (`state.busy` / `hasAnyBusyOperation()`)**: Tracks `init`, `dirPick`, `filePicker`, `configSave`, `dxvkInstall`, `dxvkConfSave`, `dgVoodooImport`, `wrapperRemove`, `firewall` (+ `firewallAction`), `launch`, and `stagingTarget`. Every mutating/picker handler checks `hasAnyBusyOperation()` at entry and disables navigation-dependent controls while busy. In `handleStageModFile`, transitioning `filePicker = false` to `stagingTarget = targetRelativePath` happens synchronously with no intervening `await`.
+- **Async lock state machine (`state.busy` / `hasAnyBusyOperation()`)**: Tracks `init`, `dirPick`, `filePicker`, `configSave`, `dxvkInstall`, `dxvkConfSave`, `graphicsPrefs`, `openTarget`, `dgVoodooImport`, `wrapperRemove`, `firewall` (+ `firewallAction`), `asi`, `postLaunch`, `saveSnapshot`, `launch`, and `stagingTarget`. Every mutating/picker handler checks `hasAnyBusyOperation()` at entry and disables navigation-dependent controls while busy. In `handleStageModFile`, transitioning `filePicker = false` to `stagingTarget = targetRelativePath` happens synchronously with no intervening `await`.
 - **Accessibility**: `#view-title` uses `tabindex="-1"` for programmatic focus on tab transitions, data tables include `<caption class="sr-only">`, row actions have target-specific `aria-label` attributes, `<dialog id="confirm-dialog">` saves/restores `returnFocusTo`, and `src/styles.css` gates animations under `@media (prefers-reduced-motion: no-preference)` and supports `@media (forced-colors: active)`.
 
 ---
@@ -101,6 +107,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
   - `hard_cap_supported = is_hybrid && group_count == 1 && logical_count <= 64 && p_core_mask != 0`.
   - Hybrid systems query `GetSystemCpuSetInformation` (`CpuSetInformation`) for max-`EfficiencyClass` CPU Set IDs and default to `SoftCpuSets`; non-hybrid systems use `Default`.
 - **Process creation**: Calls `CreateProcessW` at the launcher's `asInvoker` integrity with `CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED`, wraps handles in `OwnedHandle` and `SuspendedProcessGuard`, applies `SetProcessDefaultCpuSets` (`SoftPCores`) or `SetProcessAffinityMask` (`HardPCoresCap`), resumes via `ResumeThread` (disarming the guard), and persists `preferred_affinity_mode` non-fatally to `settings.json`.
+- **Post-launch window behavior**: `set_post_launch_behavior` persists `PostLaunchBehavior` (`KeepOpen | Minimize | Close`) to `settings.json`. After launch succeeds, `apply_post_launch_behavior` reads the setting and either leaves the `"main"` window open, calls `win.minimize()`, or spawns a background thread that sleeps 80 ms and calls `win.close()`.
 
 ### 32-Bit `version.dll` ASI Proxy (`crates/wrc4-asi`, `src-tauri/src/asi.rs`)
 
@@ -125,7 +132,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 
 - **Location & encoding**: Resolved via `SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None)` + `Milestone\WRC4\Config.ini`. Read/written as UTF-8 without BOM (strips leading `\u{FEFF}` if present, never writes BOM) with `\r\n` line endings.
 - **Format preservation**: Preserves trailing-CRLF presence, unknown sections/keys, `;`/`#` comments, blank lines, original key casing, and `=` separator spacing. When absent, `ParsedConfigIni::default_template()` matches the 247-byte vanilla baseline (`800x600`, `60 Hz`, `Stereo`).
-- **Validation**: Requires `width > 0`, `height > 0`, `refresh_rate > 0`, and rejects control/newline characters in `speakers`.
+- **Validation**: Requires `width > 0`, `height > 0`, `refresh_rate > 0`, `multisample_quality` in `0 | 2 | 4 | 6` on write (while `parse_config_ini` accepts any `u32` when reading existing files), and rejects control/newline characters in `speakers`. In the UI, `renderConfigTuningAdvisory` warns when `MultisampleQuality >= 2` (reduced frame pacing under DXVK compared to `Off (0)`) or when `Voices < 32` (potential dropped engine or co-driver audio channels).
 - **Immutable baseline & Read-Only guard**:
   - `write_config_ini` rejects saves while `WRC4.exe` is running (`ErrorCode::GameRunning`). First save over an existing `Config.ini` copies pre-edit bytes to `%APPDATA%\WRC4-Launcher\backups\Config.ini.bak` (`overwrite = false`, outside Steam Auto-Cloud's `%APPDATA%\Milestone\WRC4\` folder, migrating any legacy `Config.ini.bak` there once if present) and leaves it untouched on future saves. Fresh creation does not create `.bak`.
   - Writes to `Config.ini.tmp.<pid>.<seq>` (`TempFileGuard` + `sync_all()`), clears `FILE_ATTRIBUTE_READONLY` via `FileReadOnlyGuard` before `ReplaceFileW` (restoring Read-Only on `Drop` if replacement fails), then sets or clears `FILE_ATTRIBUTE_READONLY` per `is_read_only`.
@@ -152,7 +159,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 
 ### `dxvk.conf`, dgVoodoo2 PE Check & Exclusivity (`graphics/mod.rs`)
 
-- **`dxvk.conf`**: Both `install_dxvk_from_entry` and `save_dxvk_config_with` call `update_dxvk_conf_preserving`, preserving comments (`#`/`;`), blank lines, and custom keys while updating managed `d3d9.*` and `dxvk.*` keys (`d3d9.maxFrameRate` = `0` or `30..=240`, default `60`; `d3d9.presentInterval` = `-1..=2`, default `1`; `d3d9.dpiAware` = `True|False`, default `True`; `dxvk.allowFse` = `True|False`, default `False`; `dxvk.enableGraphicsPipelineLibrary` = `Auto|True|False`, default `Auto`) with `\r\n` endings and no `dxgi.*` keys (failing with `ErrorCode::ConfigParseFailed` on invalid UTF-8 before modifying `d3d9.dll`).
+- **`dxvk.conf`**: Both `install_dxvk_from_entry` and `save_dxvk_config_with` call `update_dxvk_conf_preserving`, preserving comments (`#`/`;`), blank lines, and custom keys while updating 6 managed `d3d9.*` and `dxvk.*` keys (`d3d9.maxFrameRate` = `0` or `30..=240`, default `60`; `d3d9.presentInterval` = `-1..=2`, default `1`; `d3d9.dpiAware` = `True|False`, default `True`; `dxvk.allowFse` = `True|False`, default `False`; `dxvk.enableGraphicsPipelineLibrary` = `Auto|True|False`, default `Auto`; `d3d9.samplerAnisotropy` = `-1` or `0..=16`, default `-1`) with `\r\n` endings and no `dxgi.*` keys (failing with `ErrorCode::ConfigParseFailed` on invalid UTF-8 before modifying `d3d9.dll`). In the UI, `renderDxvkFpsAdvisory` displays a warning whenever `d3d9.maxFrameRate` is `0` or `> 60`.
 - **dgVoodoo2 PE32 validation (`validate_pe32_i386`)**: Validates `"MZ"`, `e_lfanew >= 0x40` header bounds, `"PE\0\0"`, `Machine == 0x014C` (`IMAGE_FILE_MACHINE_I386`), and optional header magic `0x010B` (`PE32` 32-bit).
 - **Exclusivity & lifecycle guards**:
   - All mutations check `is_wrc4_process_running` and return `ErrorCode::GameRunning` if `WRC4.exe` is active.
@@ -177,7 +184,16 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 
 ---
 
-## 7. Local Build, Lint, Test & Release Workflows
+## 7. Save Snapshot & Restore (`src-tauri/src/save_snapshots.rs`)
+
+- **Paths**: Live save files reside under `%APPDATA%\Milestone\WRC4\`; snapshots are stored under `%APPDATA%\WRC4-Launcher\save_snapshots\<snapshot_id>\` (`manifest.json` + `payload\`).
+- **Allowlist & bounds**: Captures only `Settings.dat` and `Saves/**` (2–4 path segments), rejecting `.bak`/`.tmp` files, reserved DOS device names, non-normal path components, and Windows reparse points (`reject_reparse_point`). Enforces `SNAPSHOT_SCHEMA_VERSION = 1`, `MAX_SNAPSHOT_FILES = 256`, `MAX_SNAPSHOT_FILE_BYTES = 64 MiB`, `MAX_SNAPSHOT_TOTAL_BYTES = 128 MiB`, and `MAX_MANIFEST_BYTES = 256 KiB`.
+- **Atomic snapshot creation**: Copies allowlisted files and writes `manifest.json` (recording per-file `sizeBytes` and `sha256`) inside a `TempDirGuard`-protected `.tmp-<id>-<pid>-<seq>` staging directory before renaming to `<snapshot_id>`.
+- **Restore & rollback**: Rejects restore while `WRC4.exe` is running (`ErrorCode::GameRunning`), verifies every payload file's byte size and SHA-256 digest against `manifest.json` before mutating `live_dir`, creates an automatic `"Auto pre-restore backup"` snapshot if live save files exist, writes files through `SaveRestoreRollback` (which stages existing live files and restores them on `Drop` if any write fails), removes live files absent from the restored manifest, and prunes empty `Saves` subdirectories.
+
+---
+
+## 8. Local Build, Lint, Test & Release Workflows
 
 ### CI Checks (`.github/workflows/ci.yml`, `windows-latest`, `pwsh`)
 

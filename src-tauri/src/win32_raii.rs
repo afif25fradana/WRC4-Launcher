@@ -2,14 +2,16 @@ use std::ffi::OsStr;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW,
-    INVALID_FILE_ATTRIBUTES, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW, SetFileAttributesW,
+    FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+    REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW, SetFileAttributesW,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -207,6 +209,85 @@ pub(crate) fn write_bytes_atomic(
         ro.disarm();
     }
     Ok(())
+}
+
+pub(crate) fn copy_file_atomic_with_code(
+    target: &Path,
+    source: &Path,
+    error_code: ErrorCode,
+) -> Result<(), LauncherError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| LauncherError::new(error_code, "Target path has no parent directory"))?;
+    std::fs::create_dir_all(parent).map_err(|err| {
+        LauncherError::new(error_code, "Failed to create target directory")
+            .with_detail(err.to_string())
+    })?;
+
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("file.tmp");
+    let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+
+    let copy_res = (|| -> Result<(), std::io::Error> {
+        let mut src_file = File::open(source)?;
+        let mut dst_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
+        std::io::copy(&mut src_file, &mut dst_file)?;
+        dst_file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(err) = copy_res {
+        return Err(
+            LauncherError::new(error_code, "Failed to stage copied file").with_detail(format!(
+                "{} -> {}: {err}",
+                source.display(),
+                tmp_path.display()
+            )),
+        );
+    }
+
+    let mut ro_guard = if target.exists() {
+        FileReadOnlyGuard::clear_if_readonly(target)?
+    } else {
+        None
+    };
+
+    replace_file_atomic_with_code(target, &tmp_path, error_code)?;
+    guard.disarm();
+    if let Some(ref mut ro) = ro_guard {
+        ro.disarm();
+    }
+    Ok(())
+}
+
+pub(crate) fn reject_reparse_point(
+    path: &Path,
+    error_code: ErrorCode,
+) -> Result<(), LauncherError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+                return Err(LauncherError::new(
+                    error_code,
+                    "Reparse points and symlinks are not allowed",
+                )
+                .with_detail(path.display().to_string()));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(
+            LauncherError::new(error_code, "Failed to inspect path metadata")
+                .with_detail(format!("{}: {err}", path.display())),
+        ),
+    }
 }
 
 pub(crate) fn remove_file_if_exists_clearing_readonly(
@@ -938,5 +1019,46 @@ mod tests {
                 .expect_err("control characters in path must fail");
             assert_eq!(err.code, ErrorCode::InvalidGameDir);
         }
+    }
+
+    #[test]
+    fn copy_file_atomic_with_code_preserves_source_and_handles_missing_parent_and_readonly() {
+        use super::{copy_file_atomic_with_code, set_file_attributes};
+        use crate::error::ErrorCode;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let dir =
+            std::env::temp_dir().join(format!("wrc4_copy_atomic_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let src = dir.join("snapshot_payload.bin");
+        std::fs::write(&src, b"save-payload-v1").expect("write source");
+
+        let nested_target = dir.join("Saves").join("PartyRally").join("SaveData.dat");
+        copy_file_atomic_with_code(&nested_target, &src, ErrorCode::SaveSnapshotIoFailed)
+            .expect("copy into missing parent dir succeeds");
+        assert_eq!(
+            std::fs::read(&nested_target).expect("read target"),
+            b"save-payload-v1"
+        );
+        assert!(src.is_file(), "source snapshot payload must remain intact");
+
+        set_file_attributes(&nested_target, FILE_ATTRIBUTE_READONLY.0).expect("set readonly");
+        std::fs::write(&src, b"save-payload-v2").expect("update source");
+        copy_file_atomic_with_code(&nested_target, &src, ErrorCode::SaveSnapshotIoFailed)
+            .expect("overwrite readonly target succeeds");
+        assert_eq!(
+            std::fs::read(&nested_target).expect("read updated target"),
+            b"save-payload-v2"
+        );
+
+        let _ = super::remove_file_if_exists_clearing_readonly(
+            &nested_target,
+            ErrorCode::SaveSnapshotIoFailed,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

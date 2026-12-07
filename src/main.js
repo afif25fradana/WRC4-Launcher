@@ -30,6 +30,7 @@ const DEFAULT_DXVK_SETTINGS = Object.freeze({
   dpiAware: true,
   allowFse: false,
   enableGraphicsPipelineLibrary: "Auto",
+  samplerAnisotropy: -1,
 });
 
 function cloneData(value) {
@@ -145,6 +146,24 @@ const api = {
   launchWrc4(affinityMode) {
     return this.invoke("launch_wrc4", { affinityMode });
   },
+  setPostLaunchBehavior(behavior) {
+    return this.invoke("set_post_launch_behavior", { behavior });
+  },
+  applyPostLaunchBehavior() {
+    return this.invoke("apply_post_launch_behavior");
+  },
+  listSaveSnapshots() {
+    return this.invoke("list_save_snapshots");
+  },
+  createSaveSnapshot(label) {
+    return this.invoke("create_save_snapshot", { label: label || null });
+  },
+  restoreSaveSnapshot(snapshotId) {
+    return this.invoke("restore_save_snapshot", { snapshotId });
+  },
+  deleteSaveSnapshot(snapshotId) {
+    return this.invoke("delete_save_snapshot", { snapshotId });
+  },
   getStagingStatus() {
     return this.invoke("get_staging_status");
   },
@@ -184,6 +203,8 @@ const state = {
   asi: null,
   cpu: null,
   cpuError: null,
+  postLaunchBehavior: "KeepOpen",
+  saveSnapshots: null,
   errors: {
     env: null,
     config: null,
@@ -191,6 +212,7 @@ const state = {
     asi: null,
     graphics: null,
     staging: null,
+    saveSnapshots: null,
   },
   affinityMode: "Default",
   affinityUserSelected: false,
@@ -213,6 +235,8 @@ const state = {
     firewall: false,
     firewallAction: null,
     asi: false,
+    postLaunch: false,
+    saveSnapshot: false,
     launch: false,
     stagingTarget: null,
   },
@@ -223,6 +247,8 @@ const state = {
     graphics: null,
     firewall: null,
     asi: null,
+    postLaunch: null,
+    saveSnapshots: null,
     launch: null,
     staging: null,
   },
@@ -267,10 +293,23 @@ function cacheDom() {
   dom.btnAsiDeploy = document.getElementById("btn-asi-deploy");
   dom.btnAsiRemove = document.getElementById("btn-asi-remove");
   dom.asiNotice = document.getElementById("asi-notice");
+  dom.postLaunchBadge = document.getElementById("post-launch-badge");
+  dom.postLaunchRadios = Array.from(document.querySelectorAll('input[name="postLaunchBehavior"]'));
+  dom.postLaunchNotice = document.getElementById("post-launch-notice");
+  dom.saveSnapshotsCountBadge = document.getElementById("save-snapshots-count-badge");
+  dom.saveSnapshotsLiveDir = document.getElementById("save-snapshots-live-dir");
+  dom.saveSnapshotsStoreDir = document.getElementById("save-snapshots-store-dir");
+  dom.saveSnapshotsCloudWarning = document.getElementById("save-snapshots-cloud-warning");
+  dom.saveSnapshotLabel = document.getElementById("save-snapshot-label");
+  dom.btnCreateSaveSnapshot = document.getElementById("btn-create-save-snapshot");
+  dom.saveSnapshotsTbody = document.getElementById("save-snapshots-tbody");
+  dom.saveSnapshotsEmptyState = document.getElementById("save-snapshots-empty-state");
+  dom.saveSnapshotsNotice = document.getElementById("save-snapshots-notice");
 
   dom.configNoticeSlot = document.getElementById("config-notice-slot");
   dom.configReadonlyWarning = document.getElementById("config-readonly-warning");
   dom.configCloudWarning = document.getElementById("config-cloud-warning");
+  dom.configTuningAdvisory = document.getElementById("config-tuning-advisory");
   dom.configForm = document.getElementById("config-form");
   dom.configFileBadge = document.getElementById("config-file-badge");
   dom.btnOpenConfigDir = document.getElementById("btn-open-config-dir");
@@ -310,6 +349,8 @@ function cacheDom() {
   dom.dxvkPresentInterval = document.getElementById("dxvk-present-interval");
   dom.dxvkGpl = document.getElementById("dxvk-gpl");
   dom.dxvkHud = document.getElementById("dxvk-hud");
+  dom.dxvkSamplerAnisotropy = document.getElementById("dxvk-sampler-anisotropy");
+  dom.dxvkFpsAdvisory = document.getElementById("dxvk-fps-advisory");
   dom.dxvkDpiAware = document.getElementById("dxvk-dpi-aware");
   dom.dxvkAllowFse = document.getElementById("dxvk-allow-fse");
   dom.btnOpenDxvkLog = document.getElementById("btn-open-dxvk-log");
@@ -401,6 +442,8 @@ function hasAnyBusyOperation() {
     b.wrapperRemove ||
     b.firewall ||
     b.asi ||
+    b.postLaunch ||
+    b.saveSnapshot ||
     b.launch ||
     b.stagingTarget !== null
   );
@@ -786,6 +829,167 @@ function renderPreflight() {
   renderFirewallSection(hasGameDir);
   renderCpuSection();
   renderAsiSection(hasGameDir);
+  renderPostLaunchSection();
+  renderSaveSnapshotsSection();
+}
+
+function formatPostLaunchBehaviorLabel(behavior) {
+  if (behavior === "Minimize") {
+    return "Minimize";
+  }
+  if (behavior === "Close") {
+    return "Close";
+  }
+  return "Keep open";
+}
+
+function renderPostLaunchSection() {
+  const busy = hasAnyBusyOperation();
+  const behavior = state.postLaunchBehavior || "KeepOpen";
+  setBadge(dom.postLaunchBadge, formatPostLaunchBehaviorLabel(behavior), "info");
+
+  for (const radio of dom.postLaunchRadios) {
+    radio.checked = radio.value === behavior;
+    radio.disabled = busy;
+  }
+
+  renderNoticeSlot(dom.postLaunchNotice, state.notices.postLaunch);
+}
+
+function formatBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) {
+    return "0 B";
+  }
+  if (value < 1024) {
+    return value + " B";
+  }
+  if (value < 1024 * 1024) {
+    return (value / 1024).toFixed(1) + " KB";
+  }
+  if (value < 1024 * 1024 * 1024) {
+    return (value / (1024 * 1024)).toFixed(1) + " MB";
+  }
+  return (value / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+}
+
+function renderSaveSnapshotsSection() {
+  const busy = hasAnyBusyOperation();
+  const envFailed = isEnvFailed();
+  const status = state.saveSnapshots;
+
+  if (envFailed) {
+    setBadge(dom.saveSnapshotsCountBadge, "Unavailable", "err");
+    dom.saveSnapshotsLiveDir.textContent = "Unavailable";
+    dom.saveSnapshotsStoreDir.textContent = "Unavailable";
+    dom.saveSnapshotsCloudWarning.hidden = true;
+    dom.saveSnapshotsCloudWarning.replaceChildren();
+    dom.saveSnapshotsTbody.replaceChildren();
+    dom.saveSnapshotsEmptyState.hidden = false;
+    dom.saveSnapshotsEmptyState.textContent = "Environment detection failed; save snapshots are unavailable.";
+  } else if (!status) {
+    if (state.errors.saveSnapshots) {
+      setBadge(dom.saveSnapshotsCountBadge, "Unavailable", "err");
+      dom.saveSnapshotsLiveDir.textContent = "Unavailable";
+      dom.saveSnapshotsStoreDir.textContent = "Unavailable";
+      dom.saveSnapshotsEmptyState.hidden = false;
+      dom.saveSnapshotsEmptyState.textContent = state.errors.saveSnapshots.message;
+    } else {
+      setBadge(dom.saveSnapshotsCountBadge, "Checking...", "info");
+      dom.saveSnapshotsLiveDir.textContent = "Detecting...";
+      dom.saveSnapshotsStoreDir.textContent = "Detecting...";
+      dom.saveSnapshotsEmptyState.hidden = false;
+      dom.saveSnapshotsEmptyState.textContent = "Loading save snapshots...";
+    }
+    dom.saveSnapshotsCloudWarning.hidden = true;
+    dom.saveSnapshotsCloudWarning.replaceChildren();
+    dom.saveSnapshotsTbody.replaceChildren();
+  } else {
+    const snapshots = Array.isArray(status.snapshots) ? status.snapshots : [];
+    const countLabel = snapshots.length === 1 ? "1 snapshot" : snapshots.length + " snapshots";
+    setBadge(dom.saveSnapshotsCountBadge, countLabel, snapshots.length > 0 ? "ok" : "info");
+    dom.saveSnapshotsLiveDir.textContent =
+      status.liveSaveDir +
+      " (" +
+      status.liveFileCount +
+      (status.liveFileCount === 1 ? " file, " : " files, ") +
+      formatBytes(status.liveTotalBytes) +
+      ")";
+    dom.saveSnapshotsStoreDir.textContent = status.snapshotsDir;
+
+    const cloudMsg =
+      status.steamCloudWarning ||
+      (status.steamCloudActive
+        ? "Steam Cloud (remotecache.vdf) is active for WRC 4. Close WRC 4 and Steam before restoring a save snapshot if Cloud sync conflicts occur."
+        : null);
+    if (cloudMsg) {
+      dom.saveSnapshotsCloudWarning.hidden = false;
+      dom.saveSnapshotsCloudWarning.replaceChildren(
+        buildBannerElement({
+          tone: "warn",
+          title: "Steam Cloud active",
+          text: cloudMsg,
+        })
+      );
+    } else {
+      dom.saveSnapshotsCloudWarning.hidden = true;
+      dom.saveSnapshotsCloudWarning.replaceChildren();
+    }
+
+    if (snapshots.length === 0) {
+      dom.saveSnapshotsTbody.replaceChildren();
+      dom.saveSnapshotsEmptyState.hidden = false;
+      dom.saveSnapshotsEmptyState.textContent =
+        "No save snapshots yet. Create a snapshot to back up your current WRC 4 save folder.";
+    } else {
+      dom.saveSnapshotsEmptyState.hidden = true;
+      dom.saveSnapshotsEmptyState.textContent = "";
+
+      const rows = snapshots.map((snap) => {
+        const tr = document.createElement("tr");
+
+        const nameTd = document.createElement("td");
+        const titleDiv = el("div", "", snap.label || snap.id);
+        const metaText = snap.fileCount + (snap.fileCount === 1 ? " file" : " files");
+        const metaDiv = el("div", "caption-text tabular-nums", metaText);
+        nameTd.appendChild(titleDiv);
+        nameTd.appendChild(metaDiv);
+        tr.appendChild(nameTd);
+
+        tr.appendChild(el("td", "mono tabular-nums", snap.createdAtUtc));
+        tr.appendChild(el("td", "mono tabular-nums", formatBytes(snap.totalBytes)));
+
+        const actionsTd = document.createElement("td");
+        const actionsWrap = el("div", "snapshot-actions");
+
+        const restoreBtn = el("button", "btn btn-secondary", "Restore");
+        restoreBtn.type = "button";
+        restoreBtn.disabled = busy;
+        restoreBtn.setAttribute("aria-label", "Restore snapshot " + (snap.label || snap.id));
+        restoreBtn.addEventListener("click", () => handleRestoreSaveSnapshot(snap, restoreBtn));
+
+        const deleteBtn = el("button", "btn btn-danger", "Delete");
+        deleteBtn.type = "button";
+        deleteBtn.disabled = busy;
+        deleteBtn.setAttribute("aria-label", "Delete snapshot " + (snap.label || snap.id));
+        deleteBtn.addEventListener("click", () => handleDeleteSaveSnapshot(snap, deleteBtn));
+
+        actionsWrap.appendChild(restoreBtn);
+        actionsWrap.appendChild(deleteBtn);
+        actionsTd.appendChild(actionsWrap);
+        tr.appendChild(actionsTd);
+
+        return tr;
+      });
+
+      dom.saveSnapshotsTbody.replaceChildren(...rows);
+    }
+  }
+
+  dom.saveSnapshotLabel.disabled = busy || envFailed;
+  dom.btnCreateSaveSnapshot.disabled = busy || envFailed || !status || status.liveFileCount === 0;
+  setButtonText(dom.btnCreateSaveSnapshot, state.busy.saveSnapshot ? "Working..." : "Create snapshot");
+  renderNoticeSlot(dom.saveSnapshotsNotice, state.notices.saveSnapshots);
 }
 
 function renderAsiSection(hasGameDir) {
@@ -1256,11 +1460,40 @@ function renderConfigView() {
     dom.configCloudWarning.replaceChildren();
   }
 
+  renderConfigTuningAdvisory();
+
   const anyBusy = hasAnyBusyOperation();
   dom.btnOpenConfigDir.disabled = !env || anyBusy;
   dom.btnSaveConfig.disabled = anyBusy;
   setButtonText(dom.btnSaveConfig, state.busy.configSave ? "Saving Config.ini..." : "Save Config.ini");
   dom.btnResetConfig.disabled = anyBusy;
+}
+
+function renderConfigTuningAdvisory() {
+  const msaa = Number(dom.cfgMultisample.value);
+  const voices = Number(dom.cfgVoices.value);
+  const reasons = [];
+
+  if (Number.isFinite(msaa) && msaa >= 2) {
+    reasons.push("MSAA (" + msaa + "x) can reduce frame pacing under DXVK compared to Off (0).");
+  }
+  if (Number.isFinite(voices) && voices < 32) {
+    reasons.push("Voices below 32 (" + voices + ") may drop engine or co-driver audio channels.");
+  }
+
+  if (reasons.length > 0) {
+    dom.configTuningAdvisory.hidden = false;
+    dom.configTuningAdvisory.replaceChildren(
+      buildBannerElement({
+        tone: "warn",
+        title: "Config.ini tuning advisory",
+        text: reasons.join(" "),
+      })
+    );
+  } else {
+    dom.configTuningAdvisory.hidden = true;
+    dom.configTuningAdvisory.replaceChildren();
+  }
 }
 
 function findMatchingGpuIndex(gpus, selectedGpu) {
@@ -1337,11 +1570,34 @@ function syncDxvkFormFromDraft() {
   dom.dxvkMaxFps.value = String(d.maxFrameRate);
   dom.dxvkPresentInterval.value = String(d.presentInterval);
   dom.dxvkGpl.value = String(d.enableGraphicsPipelineLibrary);
+  setSelectValueWithFallback(
+    dom.dxvkSamplerAnisotropy,
+    d.samplerAnisotropy !== undefined && d.samplerAnisotropy !== null ? d.samplerAnisotropy : -1,
+    (v) => "Custom (" + v + ")"
+  );
   dom.dxvkDpiAware.checked = Boolean(d.dpiAware);
   dom.dxvkAllowFse.checked = Boolean(d.allowFse);
 
   for (const radio of dom.dxvkVersionRadios) {
     radio.checked = radio.value === state.selectedDxvkVersion;
+  }
+}
+
+function renderDxvkFpsAdvisory() {
+  const raw = dom.dxvkMaxFps.value.trim();
+  const fps = raw === "" ? NaN : Number(raw);
+  if (Number.isInteger(fps) && (fps === 0 || fps > 60)) {
+    dom.dxvkFpsAdvisory.hidden = false;
+    dom.dxvkFpsAdvisory.replaceChildren(
+      buildBannerElement({
+        tone: "warn",
+        title: "Frame rate advisory",
+        text: "WRC 4 audio, physics, and menus are tuned for 60 FPS. Uncapped (0) or values above 60 FPS can cause audio cut-outs, timing, or physics quirks.",
+      })
+    );
+  } else {
+    dom.dxvkFpsAdvisory.hidden = true;
+    dom.dxvkFpsAdvisory.replaceChildren();
   }
 }
 
@@ -1461,8 +1717,10 @@ function renderGraphicsView() {
   dom.dxvkPresentInterval.disabled = busyAnyGfx;
   dom.dxvkGpl.disabled = busyAnyGfx;
   dom.dxvkHud.disabled = busyAnyGfx;
+  dom.dxvkSamplerAnisotropy.disabled = busyAnyGfx;
   dom.dxvkDpiAware.disabled = busyAnyGfx;
   dom.dxvkAllowFse.disabled = busyAnyGfx;
+  renderDxvkFpsAdvisory();
 
   dom.btnInstallDxvk.disabled = busyAnyGfx;
   setButtonText(
@@ -1730,6 +1988,8 @@ async function initializeApp() {
   state.asi = null;
   state.cpu = null;
   state.cpuError = null;
+  state.postLaunchBehavior = "KeepOpen";
+  state.saveSnapshots = null;
   state.staging = null;
   state.launchResult = null;
   state.pendingRestoreTarget = null;
@@ -1740,6 +2000,7 @@ async function initializeApp() {
     asi: null,
     graphics: null,
     staging: null,
+    saveSnapshots: null,
   };
   state.notices.global = null;
   state.notices.dir = null;
@@ -1747,6 +2008,8 @@ async function initializeApp() {
   state.notices.graphics = null;
   state.notices.firewall = null;
   state.notices.asi = null;
+  state.notices.postLaunch = null;
+  state.notices.saveSnapshots = null;
   state.notices.launch = null;
   state.notices.staging = null;
   syncConfigFormFromDraft();
@@ -1769,6 +2032,7 @@ async function initializeApp() {
     return;
   }
 
+  state.postLaunchBehavior = state.env.postLaunchBehavior || "KeepOpen";
   state.configReadOnlyDraft = Boolean(state.env.configIsReadOnly);
   const hasGameDir = Boolean(state.env.gameDir);
 
@@ -1778,10 +2042,11 @@ async function initializeApp() {
     state.asi = null;
   }
 
-  const [cfgRes, fwRes, cpuRes, gfxRes, stgRes, asiRes] = await Promise.allSettled([
+  const [cfgRes, fwRes, cpuRes, saveSnapshotsRes, gfxRes, stgRes, asiRes] = await Promise.allSettled([
     api.readConfigIni(),
     api.queryFirewallStatus(),
     api.probeCpuTopology(),
+    api.listSaveSnapshots(),
     hasGameDir ? api.probeGraphicsStatus() : Promise.resolve(null),
     hasGameDir ? api.getStagingStatus() : Promise.resolve(null),
     hasGameDir ? api.getAsiStatus() : Promise.resolve(null),
@@ -1842,6 +2107,22 @@ async function initializeApp() {
     state.cpu = null;
     state.cpuError = err;
     state.affinityMode = "Default";
+  }
+
+  if (saveSnapshotsRes.status === "fulfilled") {
+    state.saveSnapshots = saveSnapshotsRes.value;
+    state.errors.saveSnapshots = null;
+    state.notices.saveSnapshots = null;
+  } else {
+    const err = normalizeError(saveSnapshotsRes.reason);
+    state.saveSnapshots = null;
+    state.errors.saveSnapshots = err;
+    state.notices.saveSnapshots = {
+      tone: "err",
+      title: "Save snapshots probe failed (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
   }
 
   if (hasGameDir) {
@@ -2129,6 +2410,9 @@ function readAndValidateConfigDraft() {
 
   const msaaRes = parseIntField(dom.cfgMultisample, "Anti-Aliasing (FSAA / MSAA)", 0);
   if (!msaaRes.ok) return msaaRes;
+  if (![0, 2, 4, 6].includes(msaaRes.value)) {
+    return { ok: false, error: "Anti-Aliasing (FSAA / MSAA) must be 0, 2, 4, or 6." };
+  }
 
   const langRes = parseIntField(dom.cfgLanguageId, "Language ID", 0);
   if (!langRes.ok) return langRes;
@@ -2272,6 +2556,14 @@ function readAndValidateDxvkSettings() {
     };
   }
 
+  const samplerAnisotropy = Number(dom.dxvkSamplerAnisotropy.value);
+  if (!Number.isInteger(samplerAnisotropy) || samplerAnisotropy < -1 || samplerAnisotropy > 16) {
+    return {
+      ok: false,
+      error: "Anisotropic filtering must be -1 (application controlled) or an integer between 0 and 16.",
+    };
+  }
+
   return {
     ok: true,
     settings: {
@@ -2280,6 +2572,7 @@ function readAndValidateDxvkSettings() {
       dpiAware: dom.dxvkDpiAware.checked,
       allowFse: dom.dxvkAllowFse.checked,
       enableGraphicsPipelineLibrary: gpl,
+      samplerAnisotropy,
     },
   };
 }
@@ -2861,9 +3154,9 @@ async function handleDeployAsi() {
       if (err.code !== "ASI_CONFLICT") {
         throw rawErr;
       }
-      const confirmed = await showConfirm({
+      const confirmed = await openConfirmDialog({
         title: "Replace unrecognized version.dll?",
-        text: "An existing version.dll not managed by WRC 4 Launcher was detected. Replacing it backs up the original to _wrc4_launcher\\unknown_version.dll.bak.",
+        description: "An existing version.dll not managed by WRC 4 Launcher was detected. Replacing it backs up the original to _wrc4_launcher\\unknown_version.dll.bak.",
         confirmLabel: "Backup & Replace",
         danger: true,
       });
@@ -2909,9 +3202,9 @@ async function handleRemoveAsi() {
       if (err.code !== "ASI_CONFLICT") {
         throw rawErr;
       }
-      const confirmed = await showConfirm({
+      const confirmed = await openConfirmDialog({
         title: "Delete unrecognized version.dll?",
-        text: "The version.dll in your game folder is not managed by WRC 4 Launcher. Removing it will back up the file to _wrc4_launcher\\unknown_version.dll.bak before deleting it.",
+        description: "The version.dll in your game folder is not managed by WRC 4 Launcher. Removing it will back up the file to _wrc4_launcher\\unknown_version.dll.bak before deleting it.",
         confirmLabel: "Backup & Delete",
         danger: true,
       });
@@ -2939,6 +3232,171 @@ async function handleRemoveAsi() {
   }
 }
 
+async function handlePostLaunchBehaviorChange(behavior) {
+  if (hasAnyBusyOperation()) {
+    return;
+  }
+
+  const prevBehavior = state.postLaunchBehavior;
+  state.postLaunchBehavior = behavior;
+  state.busy.postLaunch = true;
+  state.notices.postLaunch = null;
+  renderAll();
+
+  try {
+    state.postLaunchBehavior = await api.setPostLaunchBehavior(behavior);
+    if (state.env) {
+      state.env.postLaunchBehavior = state.postLaunchBehavior;
+    }
+  } catch (rawErr) {
+    state.postLaunchBehavior = prevBehavior;
+    const err = normalizeError(rawErr);
+    state.notices.postLaunch = {
+      tone: "err",
+      title: "Could not save launcher behavior (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+  } finally {
+    state.busy.postLaunch = false;
+    renderAll();
+  }
+}
+
+async function handleCreateSaveSnapshot() {
+  if (hasAnyBusyOperation() || isEnvFailed()) {
+    return;
+  }
+
+  const label = dom.saveSnapshotLabel.value.trim();
+  state.busy.saveSnapshot = true;
+  state.notices.saveSnapshots = null;
+  renderAll();
+
+  try {
+    state.saveSnapshots = await api.createSaveSnapshot(label || null);
+    state.errors.saveSnapshots = null;
+    dom.saveSnapshotLabel.value = "";
+    state.notices.saveSnapshots = {
+      tone: "ok",
+      title: "Save snapshot created",
+      text: label ? "Created snapshot \"" + label + "\"." : "Created new save snapshot.",
+      detail: null,
+    };
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.notices.saveSnapshots = {
+      tone: "err",
+      title: "Could not create snapshot (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+    revealNoticeSlot(dom.saveSnapshotsNotice);
+  } finally {
+    state.busy.saveSnapshot = false;
+    renderAll();
+    restoreFocusIfLost(dom.btnCreateSaveSnapshot);
+  }
+}
+
+async function handleRestoreSaveSnapshot(snapshot, triggerEl) {
+  if (hasAnyBusyOperation() || isEnvFailed() || !snapshot) {
+    return;
+  }
+
+  const snapName = snapshot.label || snapshot.id;
+  const confirmed = await openConfirmDialog({
+    title: "Restore save snapshot?",
+    description:
+      "Restoring \"" +
+      snapName +
+      "\" replaces the current files in your live WRC 4 save folder. Close WRC 4 before restoring.",
+    confirmLabel: "Restore snapshot",
+    danger: true,
+    returnFocusTo: triggerEl,
+  });
+  if (!confirmed) {
+    return;
+  }
+
+  state.busy.saveSnapshot = true;
+  state.notices.saveSnapshots = null;
+  renderAll();
+
+  try {
+    state.saveSnapshots = await api.restoreSaveSnapshot(snapshot.id);
+    state.errors.saveSnapshots = null;
+    state.notices.saveSnapshots = {
+      tone: "ok",
+      title: "Save snapshot restored",
+      text: "Restored \"" + snapName + "\" to the live save folder.",
+      detail: null,
+    };
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.notices.saveSnapshots = {
+      tone: "err",
+      title: "Could not restore snapshot (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+    revealNoticeSlot(dom.saveSnapshotsNotice);
+  } finally {
+    state.busy.saveSnapshot = false;
+    renderAll();
+    restoreFocusIfLost(dom.btnCreateSaveSnapshot);
+  }
+}
+
+async function handleDeleteSaveSnapshot(snapshot, triggerEl) {
+  if (hasAnyBusyOperation() || isEnvFailed() || !snapshot) {
+    return;
+  }
+
+  const snapName = snapshot.label || snapshot.id;
+  const confirmed = await openConfirmDialog({
+    title: "Delete save snapshot?",
+    description:
+      "Permanently delete snapshot \"" +
+      snapName +
+      "\"? This cannot be undone and does not modify your live save folder.",
+    confirmLabel: "Delete snapshot",
+    danger: true,
+    returnFocusTo: triggerEl,
+  });
+  if (!confirmed) {
+    return;
+  }
+
+  state.busy.saveSnapshot = true;
+  state.notices.saveSnapshots = null;
+  renderAll();
+
+  try {
+    state.saveSnapshots = await api.deleteSaveSnapshot(snapshot.id);
+    state.errors.saveSnapshots = null;
+    state.notices.saveSnapshots = {
+      tone: "ok",
+      title: "Save snapshot deleted",
+      text: "Deleted snapshot \"" + snapName + "\".",
+      detail: null,
+    };
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.notices.saveSnapshots = {
+      tone: "err",
+      title: "Could not delete snapshot (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+    revealNoticeSlot(dom.saveSnapshotsNotice);
+  } finally {
+    state.busy.saveSnapshot = false;
+    renderAll();
+    restoreFocusIfLost(dom.btnCreateSaveSnapshot);
+  }
+}
+
 async function handleLaunchWrc4() {
   if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
     return;
@@ -2949,12 +3407,14 @@ async function handleLaunchWrc4() {
   state.notices.launch = null;
   renderAll();
 
+  let launchSucceeded = false;
   try {
     const result = await api.launchWrc4(state.affinityMode);
     state.launchResult = result;
     if (state.env) {
       state.env.steamRunning = true;
     }
+    launchSucceeded = true;
   } catch (rawErr) {
     const err = normalizeError(rawErr);
     state.launchResult = null;
@@ -2969,6 +3429,21 @@ async function handleLaunchWrc4() {
   } finally {
     state.busy.launch = false;
     renderAll();
+  }
+
+  if (launchSucceeded && state.postLaunchBehavior !== "KeepOpen") {
+    try {
+      await api.applyPostLaunchBehavior();
+    } catch (rawErr) {
+      const err = normalizeError(rawErr);
+      state.notices.postLaunch = {
+        tone: "warn",
+        title: "Post-launch window action failed (" + err.code + ")",
+        text: err.message,
+        detail: err.detail,
+      };
+      renderAll();
+    }
   }
 }
 
@@ -3125,10 +3600,21 @@ function bindEvents() {
     });
   }
 
+  for (const radio of dom.postLaunchRadios) {
+    radio.addEventListener("change", () => {
+      if (radio.checked) {
+        handlePostLaunchBehaviorChange(radio.value);
+      }
+    });
+  }
+  dom.btnCreateSaveSnapshot.addEventListener("click", handleCreateSaveSnapshot);
+
   dom.cfgReadOnly.addEventListener("change", () => {
     state.configReadOnlyDraft = dom.cfgReadOnly.checked;
     renderConfigView();
   });
+  dom.cfgMultisample.addEventListener("change", renderConfigTuningAdvisory);
+  dom.cfgVoices.addEventListener("change", renderConfigTuningAdvisory);
   dom.configForm.addEventListener("submit", handleSaveConfig);
   dom.btnResetConfig.addEventListener("click", handleDiscardConfig);
   dom.btnOpenConfigDir.addEventListener("click", () => handleOpenLauncherTarget("ConfigDir", dom.btnOpenConfigDir));
@@ -3142,6 +3628,8 @@ function bindEvents() {
   }
   dom.dxvkPreferredGpu.addEventListener("change", () => handleSaveGraphicsPreferences(dom.dxvkPreferredGpu));
   dom.dxvkHud.addEventListener("change", () => handleSaveGraphicsPreferences(dom.dxvkHud));
+  dom.dxvkMaxFps.addEventListener("input", renderDxvkFpsAdvisory);
+  dom.dxvkMaxFps.addEventListener("change", renderDxvkFpsAdvisory);
   dom.btnOpenDxvkLog.addEventListener("click", () => handleOpenLauncherTarget("DxvkLog", dom.btnOpenDxvkLog));
   dom.btnInstallDxvk.addEventListener("click", handleInstallDxvk);
   dom.btnSaveDxvkConf.addEventListener("click", handleSaveDxvkConf);

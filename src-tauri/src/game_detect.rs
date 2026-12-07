@@ -540,6 +540,72 @@ pub fn steam_cloud_warning_for_root(
     }
 }
 
+fn user_dir_has_pending_syncstate(user_dir: &Path) -> Result<bool, LauncherError> {
+    if !user_dir.is_dir() {
+        return Ok(false);
+    }
+    let remotecache_path = user_dir.join(WRC4_APP_ID).join("remotecache.vdf");
+    let raw = match std::fs::read_to_string(remotecache_path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Ok(false),
+    };
+    let parsed = parse_vdf(&raw)?;
+    let Some(app_table) = find_vdf_table_ci(&parsed, WRC4_APP_ID) else {
+        return Ok(false);
+    };
+    Ok(app_table.iter().any(|(_, val)| {
+        if let VdfValue::Table(fields) = val {
+            matches!(find_vdf_str_ci(fields, "syncstate"), Some(state) if state != "1")
+        } else {
+            false
+        }
+    }))
+}
+
+pub(crate) fn steam_cloud_snapshot_status(
+    steam_root: Option<&Path>,
+    active_user: Option<u32>,
+) -> (bool, Option<String>) {
+    let Some(root) = steam_root else {
+        return (false, None);
+    };
+    let active = detect_steam_cloud_in_userdata_checked(root, active_user).unwrap_or(false);
+    let userdata_dir = root.join("userdata");
+    let has_pending = if let Some(uid) = active_user.filter(|&u| u > 0) {
+        user_dir_has_pending_syncstate(&userdata_dir.join(uid.to_string())).unwrap_or(false)
+    } else if let Ok(Some(recent_uid)) = resolve_most_recent_login_user_id(root) {
+        user_dir_has_pending_syncstate(&userdata_dir.join(recent_uid.to_string())).unwrap_or(false)
+    } else {
+        std::fs::read_dir(userdata_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                !name.is_empty()
+                    && name.chars().all(|c| c.is_ascii_digit())
+                    && user_dir_has_pending_syncstate(&entry.path()).unwrap_or(false)
+            })
+    };
+
+    if has_pending {
+        return (
+            true,
+            Some(format!(
+                "{STEAM_CLOUD_WARNING} Pending unsynced remotecache.vdf entries detected (syncstate != 1)."
+            )),
+        );
+    }
+
+    match steam_cloud_warning_for_root(Some(root), active_user) {
+        Some(warning) => (active, Some(warning)),
+        None => (active, None),
+    }
+}
+
 pub fn detect_environment_with(
     probe: &EnvironmentProbe,
 ) -> Result<EnvironmentStatus, LauncherError> {
@@ -586,6 +652,7 @@ pub fn detect_environment_with(
         steam_running: probe.steam_running,
         steam_cloud_active,
         steam_cloud_warning,
+        post_launch_behavior: settings.post_launch_behavior,
     })
 }
 
@@ -1361,6 +1428,47 @@ mod tests {
         let warning = steam_cloud_warning_for_root(Some(&steam_root), None)
             .expect("malformed VDF must surface warning");
         assert!(warning.contains("malformed Steam VDF"), "got: {warning}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn steam_cloud_snapshot_status_flags_pending_syncstate() {
+        let root = unique_temp_dir("cloud_syncstate");
+        let steam_root = root.join("Steam");
+        let app_dir = steam_root.join("userdata").join("111").join(WRC4_APP_ID);
+        std::fs::create_dir_all(&app_dir).expect("mkdir");
+
+        // syncstate "1" is synced and must NOT trigger the pending warning.
+        std::fs::write(
+            app_dir.join("remotecache.vdf"),
+            format!(
+                "\"{WRC4_APP_ID}\"\n{{\n    \"Saves/Career\"\n    {{\n        \"root\" \"4\"\n        \"syncstate\" \"1\"\n    }}\n}}\n"
+            ),
+        )
+        .expect("write synced remotecache");
+        let (active_synced, warning_synced) =
+            steam_cloud_snapshot_status(Some(&steam_root), Some(111));
+        assert!(active_synced);
+        let synced_msg = warning_synced.expect("active Steam Cloud still warns");
+        assert!(
+            !synced_msg.contains("syncstate !="),
+            "syncstate=1 must not warn as pending, got: {synced_msg}"
+        );
+
+        // syncstate "3" is pending/unsynced and MUST trigger the pending warning.
+        std::fs::write(
+            app_dir.join("remotecache.vdf"),
+            format!(
+                "\"{WRC4_APP_ID}\"\n{{\n    \"Saves/Career\"\n    {{\n        \"root\" \"4\"\n        \"syncstate\" \"3\"\n    }}\n}}\n"
+            ),
+        )
+        .expect("write pending remotecache");
+
+        let (active, warning) = steam_cloud_snapshot_status(Some(&steam_root), Some(111));
+        assert!(active);
+        let msg = warning.expect("pending syncstate must warn");
+        assert!(msg.contains("syncstate != 1"), "got: {msg}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

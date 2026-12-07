@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::{AffinityMode, DxvkHudPreset, DxvkSettings, SelectedGpu};
+use crate::dto::{AffinityMode, DxvkHudPreset, DxvkSettings, PostLaunchBehavior, SelectedGpu};
 use crate::error::{ErrorCode, LauncherError};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -25,6 +25,8 @@ pub struct LauncherSettings {
     pub dxvk_hud: DxvkHudPreset,
     #[serde(default)]
     pub skip_stock_dialog: bool,
+    #[serde(default)]
+    pub post_launch_behavior: PostLaunchBehavior,
 }
 
 impl Default for LauncherSettings {
@@ -37,6 +39,7 @@ impl Default for LauncherSettings {
             selected_gpu: None,
             dxvk_hud: DxvkHudPreset::Off,
             skip_stock_dialog: false,
+            post_launch_behavior: PostLaunchBehavior::KeepOpen,
         }
     }
 }
@@ -195,11 +198,13 @@ mod tests {
                     "presentInterval": 1,
                     "dpiAware": true,
                     "allowFse": false,
-                    "enableGraphicsPipelineLibrary": "Auto"
+                    "enableGraphicsPipelineLibrary": "Auto",
+                    "samplerAnisotropy": -1
                 },
                 "selectedGpu": null,
                 "dxvkHud": "Off",
-                "skipStockDialog": false
+                "skipStockDialog": false,
+                "postLaunchBehavior": "KeepOpen"
             })
         );
     }
@@ -245,10 +250,12 @@ mod tests {
                 dpi_aware: true,
                 allow_fse: true,
                 enable_graphics_pipeline_library: GraphicsPipelineLibraryMode::True,
+                sampler_anisotropy: 16,
             },
             selected_gpu: None,
             dxvk_hud: DxvkHudPreset::Off,
             skip_stock_dialog: false,
+            post_launch_behavior: PostLaunchBehavior::KeepOpen,
         };
         save_to_path(&path, &first).expect("save first settings");
         let loaded = load_from_path(&path).expect("load first settings");
@@ -400,6 +407,8 @@ mod tests {
         assert_eq!(loaded.selected_gpu, None);
         assert_eq!(loaded.dxvk_hud, crate::dto::DxvkHudPreset::Off);
         assert!(!loaded.skip_stock_dialog);
+        assert_eq!(loaded.post_launch_behavior, PostLaunchBehavior::KeepOpen);
+        assert_eq!(loaded.last_dxvk_settings.sampler_anisotropy, -1);
 
         let mut updated = loaded.clone();
         updated.skip_stock_dialog = true;

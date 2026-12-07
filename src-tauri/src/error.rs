@@ -27,6 +27,8 @@ pub enum ErrorCode {
     NotFound,
     AsiConflict,
     AsiUnavailable,
+    SaveSnapshotInvalid,
+    SaveSnapshotIoFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,6 +125,8 @@ mod tests {
             (ErrorCode::NotFound, "NOT_FOUND"),
             (ErrorCode::AsiConflict, "ASI_CONFLICT"),
             (ErrorCode::AsiUnavailable, "ASI_UNAVAILABLE"),
+            (ErrorCode::SaveSnapshotInvalid, "SAVE_SNAPSHOT_INVALID"),
+            (ErrorCode::SaveSnapshotIoFailed, "SAVE_SNAPSHOT_IO_FAILED"),
         ];
 
         for (code, expected) in cases {
