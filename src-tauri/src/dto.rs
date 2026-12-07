@@ -64,7 +64,7 @@ pub enum GraphicsPipelineLibraryMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct DxvkSettings {
     pub max_frame_rate: u32,
     pub present_interval: i32,
@@ -100,6 +100,39 @@ pub enum VulkanStatus {
     ProbeFailed,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum DxvkHudPreset {
+    #[default]
+    Off,
+    FpsGpu,
+    Full,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectedGpu {
+    pub device_name: String,
+    pub device_uuid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VulkanGpuInfo {
+    pub device_name: String,
+    pub device_type: u32,
+    pub api_version: String,
+    pub device_uuid: Option<String>,
+    pub is_discrete: bool,
+    pub name_ambiguous: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LauncherOpenTarget {
+    GameDir,
+    ConfigDir,
+    DxvkLog,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GraphicsStatus {
@@ -110,6 +143,9 @@ pub struct GraphicsStatus {
     pub active_wrapper: ActiveWrapper,
     pub steam_overlay_warning: bool,
     pub dxvk_config: Option<DxvkSettings>,
+    pub gpus: Vec<VulkanGpuInfo>,
+    pub selected_gpu: Option<SelectedGpu>,
+    pub dxvk_hud: DxvkHudPreset,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,6 +406,9 @@ mod tests {
             },
             steam_overlay_warning: true,
             dxvk_config: None,
+            gpus: Vec::new(),
+            selected_gpu: None,
+            dxvk_hud: DxvkHudPreset::Off,
         };
         assert_eq!(
             serde_json::to_value(gfx_status).expect("serialize GraphicsStatus"),
@@ -380,7 +419,10 @@ mod tests {
                 "recommendedDxvk": "V2_7_1",
                 "activeWrapper": { "Dxvk": { "version": "V2_7_1" } },
                 "steamOverlayWarning": true,
-                "dxvkConfig": null
+                "dxvkConfig": null,
+                "gpus": [],
+                "selectedGpu": null,
+                "dxvkHud": "Off"
             })
         );
 

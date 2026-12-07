@@ -106,6 +106,10 @@
                       <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
                       <span class="btn-label">Browse folder...</span>
                     </button>
+                    <button type="button" class="btn btn-secondary" id="btn-open-game-dir">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
+                      <span class="btn-label">Open game folder</span>
+                    </button>
                   </div>
                 </div>
 
@@ -216,7 +220,13 @@
                 <section class="panel-section">
                   <div class="section-header">
                     <h2>Config.ini target and protection</h2>
-                    <span id="config-file-badge" class="badge badge-info">Pending</span>
+                    <div class="section-actions">
+                      <span id="config-file-badge" class="badge badge-info">Pending</span>
+                      <button type="button" class="btn btn-secondary" id="btn-open-config-dir">
+                        <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
+                        <span class="btn-label">Open config folder</span>
+                      </button>
+                    </div>
                   </div>
                   <dl class="kv-grid">
                     <div class="kv-row">
@@ -229,7 +239,7 @@
                     <span>Protect Config.ini (Read-Only)</span>
                   </label>
                   <p class="caption-text">
-                    Saving creates an immutable <code class="mono">Config.ini.bak</code> baseline once if one does not already exist.
+                    Saving creates an immutable baseline at <code class="mono">%APPDATA%\WRC4-Launcher\backups\Config.ini.bak</code> once (kept outside Steam Auto-Cloud's <code class="mono">%APPDATA%\Milestone\WRC4</code> folder).
                   </p>
                 </section>
 
@@ -368,6 +378,12 @@
               <section class="panel-section">
                 <div class="section-header">
                   <h2>DXVK installer and dxvk.conf</h2>
+                  <div class="section-actions">
+                    <button type="button" class="btn btn-secondary" id="btn-open-dxvk-log">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
+                      <span class="btn-label">Open DXVK log</span>
+                    </button>
+                  </div>
                 </div>
                 <fieldset class="radio-group radio-group-inline" id="dxvk-version-fieldset">
                   <legend class="sr-only">DXVK release version</legend>
@@ -386,6 +402,13 @@
                     </span>
                   </label>
                 </fieldset>
+
+                <div class="field dxvk-gpu-field" id="dxvk-gpu-field" hidden>
+                  <label for="dxvk-preferred-gpu">Preferred GPU</label>
+                  <select id="dxvk-preferred-gpu">
+                    <option value="">Auto (recommended)</option>
+                  </select>
+                </div>
 
                 <div class="form-grid-3 dxvk-grid">
                   <div class="field">
@@ -407,6 +430,14 @@
                       <option value="Auto">Auto</option>
                       <option value="True">True</option>
                       <option value="False">False</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="dxvk-hud">DXVK HUD</label>
+                    <select id="dxvk-hud">
+                      <option value="Off">Off</option>
+                      <option value="FpsGpu">FPS + GPU (devinfo,fps)</option>
+                      <option value="Full">Full</option>
                     </select>
                   </div>
                 </div>

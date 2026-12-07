@@ -14,7 +14,7 @@ use std::sync::RwLock;
 
 use tauri::Manager;
 
-use crate::dto::{ConfigSaveResult, EnvironmentStatus, Wrc4Config};
+use crate::dto::{ConfigSaveResult, EnvironmentStatus, LauncherOpenTarget, Wrc4Config};
 use crate::error::{ErrorCode, LauncherError};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -289,6 +289,7 @@ where
 fn live_environment_probe() -> Result<game_detect::EnvironmentProbe, LauncherError> {
     Ok(game_detect::EnvironmentProbe {
         steam_root: game_detect::read_steam_root_from_registry(),
+        active_user: game_detect::read_active_steam_user_from_registry(),
         config_path: game_detect::default_wrc4_config_path()?,
         settings_path: settings::default_settings_path()?,
         steam_running: game_detect::is_steam_process_running(),
@@ -347,9 +348,102 @@ async fn write_config_ini(
     run_blocking(move || {
         let state = app.state::<AppState>();
         let config_path = resolve_or_pin_config_path(&state)?;
+        if win32_raii::is_wrc4_process_running()? {
+            return Err(LauncherError::new(
+                ErrorCode::GameRunning,
+                "Close WRC 4 before saving Config.ini",
+            ));
+        }
+        let roaming = game_detect::default_roaming_appdata_dir()?;
+        let backup_path = roaming
+            .join("WRC4-Launcher")
+            .join("backups")
+            .join("Config.ini.bak");
+        let legacy_backup_path = roaming
+            .join("Milestone")
+            .join("WRC4")
+            .join("Config.ini.bak");
         let steam_root = game_detect::read_steam_root_from_registry();
-        let cloud_warning = game_detect::steam_cloud_warning_for_root(steam_root.as_deref());
-        config_ini::write_config_ini_at(&config_path, &config, is_read_only, cloud_warning)
+        let active_user = game_detect::read_active_steam_user_from_registry();
+        let cloud_warning =
+            game_detect::steam_cloud_warning_for_root(steam_root.as_deref(), active_user);
+        config_ini::write_config_ini_at_with_backup(
+            &config_path,
+            &backup_path,
+            Some(&legacy_backup_path),
+            &config,
+            is_read_only,
+            cloud_warning,
+        )
+    })
+    .await
+}
+
+pub(crate) fn open_launcher_target_with<C, O>(
+    state: &AppState,
+    target: LauncherOpenTarget,
+    config_path_fn: C,
+    open_fn: O,
+) -> Result<(), LauncherError>
+where
+    C: FnOnce() -> Result<PathBuf, LauncherError>,
+    O: FnOnce(&Path) -> Result<(), LauncherError>,
+{
+    let target_path = match target {
+        LauncherOpenTarget::GameDir => {
+            let dir = require_pinned_game_dir(state)?;
+            if !dir.is_dir() {
+                return Err(LauncherError::new(
+                    ErrorCode::NotFound,
+                    "Game directory does not exist",
+                )
+                .with_detail(dir.display().to_string()));
+            }
+            dir
+        }
+        LauncherOpenTarget::ConfigDir => {
+            let cfg_path = config_path_fn()?;
+            let dir = cfg_path.parent().map(Path::to_path_buf).ok_or_else(|| {
+                LauncherError::new(ErrorCode::NotFound, "Config directory does not exist")
+            })?;
+            if !dir.is_dir() {
+                return Err(LauncherError::new(
+                    ErrorCode::NotFound,
+                    "Milestone\\WRC4 directory does not exist",
+                )
+                .with_detail(dir.display().to_string()));
+            }
+            dir
+        }
+        LauncherOpenTarget::DxvkLog => {
+            let dir = require_pinned_game_dir(state)?;
+            let log_path = dir.join("WRC4_d3d9.log");
+            if !log_path.is_file() {
+                return Err(LauncherError::new(
+                    ErrorCode::NotFound,
+                    "WRC4_d3d9.log does not exist yet (launch the game with DXVK first)",
+                )
+                .with_detail(log_path.display().to_string()));
+            }
+            log_path
+        }
+    };
+    open_fn(&target_path)
+}
+
+#[tauri::command]
+async fn open_launcher_target(
+    app: tauri::AppHandle,
+    target: LauncherOpenTarget,
+) -> Result<(), LauncherError> {
+    run_blocking(move || {
+        let state = app.state::<AppState>();
+        open_launcher_target_with(
+            &state,
+            target,
+            game_detect::default_wrc4_config_path,
+            win32_raii::open_path_in_shell,
+        )
     })
     .await
 }
@@ -370,10 +464,12 @@ pub fn run() {
             read_config_ini,
             write_config_ini,
             graphics::probe_graphics_status,
+            graphics::set_graphics_preferences,
             graphics::install_dxvk,
             graphics::save_dxvk_config,
             graphics::import_dgvoodoo2,
             graphics::remove_d3d9_wrapper,
+            open_launcher_target,
             firewall::query_firewall_status,
             firewall::apply_firewall_rules,
             launch::probe_cpu_topology,
@@ -672,6 +768,40 @@ mod tests {
                 .code,
             ErrorCode::Win32ApiError
         );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn open_launcher_target_returns_not_found_when_missing() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("wrc4_open_target_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&temp_dir).expect("mkdir");
+
+        let state = AppState::new();
+        state.set_game_dir(temp_dir.clone()).expect("pin");
+
+        let missing_log = open_launcher_target_with(
+            &state,
+            crate::dto::LauncherOpenTarget::DxvkLog,
+            || Ok(temp_dir.join("Milestone").join("WRC4").join("Config.ini")),
+            |_| Ok(()),
+        )
+        .expect_err("missing WRC4_d3d9.log must return NotFound");
+        assert_eq!(missing_log.code, ErrorCode::NotFound);
+
+        let missing_cfg_dir = open_launcher_target_with(
+            &state,
+            crate::dto::LauncherOpenTarget::ConfigDir,
+            || Ok(temp_dir.join("Milestone").join("WRC4").join("Config.ini")),
+            |_| Ok(()),
+        )
+        .expect_err("missing Milestone\\WRC4 must return NotFound");
+        assert_eq!(missing_cfg_dir.code, ErrorCode::NotFound);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

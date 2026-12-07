@@ -14,10 +14,11 @@ use sha2::{Digest, Sha256};
 use tauri::Manager;
 
 use crate::dto::{
-    ActiveWrapper, DxvkSettings, DxvkVersionId, GraphicsPipelineLibraryMode, GraphicsStatus,
+    ActiveWrapper, DxvkHudPreset, DxvkSettings, DxvkVersionId, GraphicsPipelineLibraryMode,
+    GraphicsStatus, SelectedGpu,
 };
 use crate::error::{ErrorCode, LauncherError};
-use crate::win32_raii::{self, TempFileGuard, write_bytes_atomic};
+use crate::win32_raii::{self, TempFileGuard, is_wrc4_process_running, write_bytes_atomic};
 use crate::{AppState, settings, validate_absolute_local_file};
 
 pub const WRAPPER_MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -72,6 +73,83 @@ pub fn render_dxvk_conf(settings: &DxvkSettings) -> Result<String, LauncherError
         "d3d9.maxFrameRate = {}\r\nd3d9.presentInterval = {}\r\nd3d9.dpiAware = {dpi_aware}\r\ndxvk.allowFse = {allow_fse}\r\ndxvk.enableGraphicsPipelineLibrary = {gpl}\r\n",
         settings.max_frame_rate, settings.present_interval
     ))
+}
+
+fn update_dxvk_conf_preserving(
+    conf_path: &Path,
+    settings: &DxvkSettings,
+) -> Result<String, LauncherError> {
+    validate_dxvk_settings(settings)?;
+    if !conf_path.is_file() {
+        return render_dxvk_conf(settings);
+    }
+
+    let bytes =
+        win32_raii::read_file_bounded(conf_path, 1024 * 1024, ErrorCode::ConfigParseFailed)?;
+    let raw = String::from_utf8(bytes).map_err(|err| {
+        LauncherError::new(ErrorCode::ConfigParseFailed, "dxvk.conf is not valid UTF-8")
+            .with_detail(err.to_string())
+    })?;
+    let content = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
+
+    let dpi_aware = if settings.dpi_aware { "True" } else { "False" };
+    let allow_fse = if settings.allow_fse { "True" } else { "False" };
+    let gpl = match settings.enable_graphics_pipeline_library {
+        GraphicsPipelineLibraryMode::Auto => "Auto",
+        GraphicsPipelineLibraryMode::True => "True",
+        GraphicsPipelineLibraryMode::False => "False",
+    };
+    let managed: [(&str, String); 5] = [
+        ("d3d9.maxFrameRate", settings.max_frame_rate.to_string()),
+        (
+            "d3d9.presentInterval",
+            settings.present_interval.to_string(),
+        ),
+        ("d3d9.dpiAware", dpi_aware.to_string()),
+        ("dxvk.allowFse", allow_fse.to_string()),
+        ("dxvk.enableGraphicsPipelineLibrary", gpl.to_string()),
+    ];
+
+    let lines: Vec<&str> = content.lines().collect();
+    let mut last_idx: [Option<usize>; 5] = [None; 5];
+    let mut line_managed_idx: Vec<Option<usize>> = vec![None; lines.len()];
+
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
+            continue;
+        }
+        if let Some((k, _)) = trimmed.split_once('=') {
+            let key = k.trim();
+            if let Some(m_idx) = managed.iter().position(|(mk, _)| *mk == key) {
+                last_idx[m_idx] = Some(idx);
+                line_managed_idx[idx] = Some(m_idx);
+            }
+        }
+    }
+
+    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + managed.len());
+    for (idx, line) in lines.iter().enumerate() {
+        if let Some(m_idx) = line_managed_idx[idx] {
+            if last_idx[m_idx] == Some(idx) {
+                out_lines.push(format!("{} = {}", managed[m_idx].0, managed[m_idx].1));
+            }
+        } else {
+            out_lines.push((*line).to_string());
+        }
+    }
+
+    for (m_idx, (key, val)) in managed.iter().enumerate() {
+        if last_idx[m_idx].is_none() {
+            out_lines.push(format!("{key} = {val}"));
+        }
+    }
+
+    let mut result = out_lines.join("\r\n");
+    if !result.is_empty() {
+        result.push_str("\r\n");
+    }
+    Ok(result)
 }
 
 fn parse_dxvk_conf(raw: &str) -> DxvkSettings {
@@ -240,7 +318,7 @@ fn stream_sha256_bounded(path: &Path, max_bytes: u64) -> Option<String> {
     Some(hex)
 }
 
-fn detect_active_wrapper(game_dir: &Path) -> (ActiveWrapper, Option<DxvkSettings>) {
+pub(crate) fn detect_active_wrapper(game_dir: &Path) -> (ActiveWrapper, Option<DxvkSettings>) {
     let d3d9_path = game_dir.join("d3d9.dll");
     if !d3d9_path.is_file() {
         return (ActiveWrapper::None, None);
@@ -281,6 +359,8 @@ fn build_graphics_status(
     vulkan_probe: vulkan::VulkanProbeResult,
     active_wrapper: ActiveWrapper,
     dxvk_config: Option<DxvkSettings>,
+    selected_gpu: Option<SelectedGpu>,
+    dxvk_hud: DxvkHudPreset,
 ) -> GraphicsStatus {
     let steam_overlay_warning = matches!(active_wrapper, ActiveWrapper::Dxvk { .. });
     GraphicsStatus {
@@ -291,6 +371,9 @@ fn build_graphics_status(
         active_wrapper,
         steam_overlay_warning,
         dxvk_config,
+        gpus: vulkan_probe.gpus,
+        selected_gpu,
+        dxvk_hud,
     }
 }
 
@@ -298,15 +381,36 @@ pub fn probe_graphics_status_with(
     state: &AppState,
     vulkan_probe: vulkan::VulkanProbeResult,
 ) -> Result<GraphicsStatus, LauncherError> {
+    probe_graphics_status_with_settings(state, vulkan_probe, None)
+}
+
+fn load_graphics_prefs(settings_path: Option<&Path>) -> (Option<SelectedGpu>, DxvkHudPreset) {
+    match settings_path {
+        Some(path) => match settings::load_from_path(path) {
+            Ok(loaded) => (loaded.selected_gpu, loaded.dxvk_hud),
+            Err(_) => (None, DxvkHudPreset::Off),
+        },
+        None => (None, DxvkHudPreset::Off),
+    }
+}
+
+pub(crate) fn probe_graphics_status_with_settings(
+    state: &AppState,
+    vulkan_probe: vulkan::VulkanProbeResult,
+    settings_path: Option<&Path>,
+) -> Result<GraphicsStatus, LauncherError> {
     let pinned = state.snapshot()?;
     let (active_wrapper, dxvk_config) = match pinned.game_dir {
         Some(dir) if dir.is_dir() => detect_active_wrapper(&dir),
         _ => (ActiveWrapper::None, None),
     };
+    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path);
     Ok(build_graphics_status(
         vulkan_probe,
         active_wrapper,
         dxvk_config,
+        selected_gpu,
+        dxvk_hud,
     ))
 }
 
@@ -320,6 +424,53 @@ fn persist_last_dxvk_settings_non_fatal(settings_path: &Path, dxvk: &DxvkSetting
     if let Err(err) = sync_last_dxvk_settings(settings_path, dxvk) {
         eprintln!("Warning: failed to persist last_dxvk_settings: {err}");
     }
+}
+
+fn validate_selected_gpu(
+    selected_gpu: Option<&SelectedGpu>,
+) -> Result<Option<SelectedGpu>, LauncherError> {
+    let Some(gpu) = selected_gpu else {
+        return Ok(None);
+    };
+    if gpu.device_name.trim().is_empty()
+        || gpu.device_name.chars().any(|c| c == '\0' || c.is_control())
+    {
+        return Err(LauncherError::new(
+            ErrorCode::ConfigWriteFailed,
+            "Selected GPU name must not be empty or contain control characters",
+        ));
+    }
+    let normalized_uuid = match &gpu.device_uuid {
+        Some(uuid) => {
+            if uuid.chars().any(|c| c == '\0' || c.is_control())
+                || uuid.len() != 32
+                || !uuid.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(LauncherError::new(
+                    ErrorCode::ConfigWriteFailed,
+                    "Selected GPU UUID must be a 32-character hexadecimal string",
+                ));
+            }
+            Some(uuid.to_ascii_lowercase())
+        }
+        None => None,
+    };
+    Ok(Some(SelectedGpu {
+        device_name: gpu.device_name.clone(),
+        device_uuid: normalized_uuid,
+    }))
+}
+
+pub fn set_graphics_preferences_at(
+    settings_path: &Path,
+    selected_gpu: Option<SelectedGpu>,
+    dxvk_hud: DxvkHudPreset,
+) -> Result<(), LauncherError> {
+    let validated_gpu = validate_selected_gpu(selected_gpu.as_ref())?;
+    let mut loaded = settings::load_from_path(settings_path)?;
+    loaded.selected_gpu = validated_gpu;
+    loaded.dxvk_hud = dxvk_hud;
+    settings::save_to_path(settings_path, &loaded)
 }
 
 fn ensure_game_not_running<R>(is_game_running: R) -> Result<(), LauncherError>
@@ -337,7 +488,7 @@ where
 
 static ROLLBACK_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-enum D3d9Rollback {
+enum FileRollbackEntry {
     RemoveNew(PathBuf),
     RestoreBackup {
         target: PathBuf,
@@ -345,22 +496,25 @@ enum D3d9Rollback {
     },
 }
 
-impl D3d9Rollback {
-    fn prepare(d3d9_target: &Path) -> Result<Self, LauncherError> {
-        if !d3d9_target.exists() {
-            return Ok(Self::RemoveNew(d3d9_target.to_path_buf()));
+impl FileRollbackEntry {
+    fn prepare(target: &Path, max_bytes: u64, label: &str) -> Result<Self, LauncherError> {
+        if !target.is_file() {
+            return Ok(Self::RemoveNew(target.to_path_buf()));
         }
-        let parent = d3d9_target.parent().ok_or_else(|| {
-            LauncherError::new(ErrorCode::Win32ApiError, "d3d9.dll has no parent directory")
-        })?;
-        let seq = ROLLBACK_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let backup_path = parent.join(format!("d3d9.dll.bak.{}.{seq}", std::process::id()));
-        let backup_guard = TempFileGuard::new(backup_path.clone());
-
-        let mut src = File::open(d3d9_target).map_err(|err| {
+        let parent = target.parent().ok_or_else(|| {
             LauncherError::new(
                 ErrorCode::Win32ApiError,
-                "Failed to open existing d3d9.dll for backup",
+                format!("{label} has no parent directory"),
+            )
+        })?;
+        let seq = ROLLBACK_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let backup_path = parent.join(format!("{label}.bak.{}.{seq}", std::process::id()));
+        let backup_guard = TempFileGuard::new(backup_path.clone());
+
+        let mut src = File::open(target).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::Win32ApiError,
+                format!("Failed to open existing {label} for backup"),
             )
             .with_detail(err.to_string())
         })?;
@@ -371,7 +525,7 @@ impl D3d9Rollback {
             .map_err(|err| {
                 LauncherError::new(
                     ErrorCode::Win32ApiError,
-                    "Failed to create d3d9.dll rollback backup",
+                    format!("Failed to create {label} rollback backup"),
                 )
                 .with_detail(err.to_string())
             })?;
@@ -380,23 +534,26 @@ impl D3d9Rollback {
         let mut total: u64 = 0;
         loop {
             let n = src.read(&mut buf).map_err(|err| {
-                LauncherError::new(ErrorCode::Win32ApiError, "Failed to read existing d3d9.dll")
-                    .with_detail(err.to_string())
+                LauncherError::new(
+                    ErrorCode::Win32ApiError,
+                    format!("Failed to read existing {label}"),
+                )
+                .with_detail(err.to_string())
             })?;
             if n == 0 {
                 break;
             }
             total = total.saturating_add(n as u64);
-            if total > download::MAX_DXVK_DOWNLOAD_BYTES {
+            if total > max_bytes {
                 return Err(LauncherError::new(
                     ErrorCode::Win32ApiError,
-                    "Existing d3d9.dll exceeds maximum backup size",
+                    format!("Existing {label} exceeds maximum backup size"),
                 ));
             }
             dst.write_all(&buf[..n]).map_err(|err| {
                 LauncherError::new(
                     ErrorCode::Win32ApiError,
-                    "Failed to write d3d9.dll rollback backup",
+                    format!("Failed to write {label} rollback backup"),
                 )
                 .with_detail(err.to_string())
             })?;
@@ -404,13 +561,13 @@ impl D3d9Rollback {
         dst.sync_all().map_err(|err| {
             LauncherError::new(
                 ErrorCode::Win32ApiError,
-                "Failed to sync d3d9.dll rollback backup",
+                format!("Failed to sync {label} rollback backup"),
             )
             .with_detail(err.to_string())
         })?;
 
         Ok(Self::RestoreBackup {
-            target: d3d9_target.to_path_buf(),
+            target: target.to_path_buf(),
             backup: backup_guard,
         })
     }
@@ -429,6 +586,45 @@ impl D3d9Rollback {
                 }
             }
         }
+    }
+}
+
+struct D3d9Rollback {
+    entries: Vec<FileRollbackEntry>,
+}
+
+impl D3d9Rollback {
+    fn prepare(game_dir: &Path) -> Result<Self, LauncherError> {
+        let entries = vec![
+            FileRollbackEntry::prepare(
+                &game_dir.join("d3d9.dll"),
+                download::MAX_DXVK_DOWNLOAD_BYTES,
+                "d3d9.dll",
+            )?,
+            FileRollbackEntry::prepare(&game_dir.join("dxvk.conf"), 1024 * 1024, "dxvk.conf")?,
+            FileRollbackEntry::prepare(
+                &game_dir.join("dgVoodoo.conf"),
+                1024 * 1024,
+                "dgVoodoo.conf",
+            )?,
+        ];
+        Ok(Self { entries })
+    }
+
+    fn rollback(self) {
+        for entry in self.entries {
+            entry.rollback();
+        }
+    }
+}
+
+fn remove_stale_dxvk_log(game_dir: &Path) {
+    let log_path = game_dir.join("WRC4_d3d9.log");
+    if log_path.is_file() {
+        let _ = win32_raii::remove_file_if_exists_clearing_readonly(
+            &log_path,
+            ErrorCode::ConfigWriteFailed,
+        );
     }
 }
 
@@ -470,7 +666,7 @@ where
     }
 
     let conf_text = render_dxvk_conf(&settings)?;
-    let rollback = D3d9Rollback::prepare(&d3d9_target)?;
+    let rollback = D3d9Rollback::prepare(&game_dir)?;
     write_bytes_atomic(&d3d9_target, &extracted.bytes, ErrorCode::Win32ApiError)?;
 
     let commit_res = (|| -> Result<(), LauncherError> {
@@ -502,6 +698,7 @@ where
     }
 
     persist_last_dxvk_settings_non_fatal(settings_path, &settings);
+    let (selected_gpu, dxvk_hud) = load_graphics_prefs(Some(settings_path));
 
     Ok(build_graphics_status(
         vulkan_probe,
@@ -509,6 +706,8 @@ where
             version: entry.version,
         },
         Some(settings),
+        selected_gpu,
+        dxvk_hud,
     ))
 }
 
@@ -551,9 +750,10 @@ where
 {
     let game_dir = crate::require_pinned_game_dir(state)?;
     ensure_game_not_running(is_game_running)?;
-    let conf_text = render_dxvk_conf(&settings)?;
+    let conf_path = game_dir.join("dxvk.conf");
+    let conf_text = update_dxvk_conf_preserving(&conf_path, &settings)?;
     write_bytes_atomic(
-        &game_dir.join("dxvk.conf"),
+        &conf_path,
         conf_text.as_bytes(),
         ErrorCode::ConfigWriteFailed,
     )?;
@@ -566,6 +766,7 @@ pub fn import_dgvoodoo2_with<R>(
     dll_path: &str,
     conf_path: Option<&str>,
     replace_existing: bool,
+    settings_path: Option<&Path>,
     vulkan_probe: vulkan::VulkanProbeResult,
     is_game_running: R,
 ) -> Result<GraphicsStatus, LauncherError>
@@ -606,7 +807,7 @@ where
         None => None,
     };
 
-    let rollback = D3d9Rollback::prepare(&d3d9_target)?;
+    let rollback = D3d9Rollback::prepare(&game_dir)?;
     write_bytes_atomic(&d3d9_target, &dll_bytes, ErrorCode::Win32ApiError)?;
 
     let commit_res = (|| -> Result<(), LauncherError> {
@@ -614,6 +815,7 @@ where
             &game_dir.join("dxvk.conf"),
             ErrorCode::ConfigWriteFailed,
         )?;
+        remove_stale_dxvk_log(&game_dir);
         let has_dgvoodoo_conf = if let Some(bytes) = conf_bytes {
             write_bytes_atomic(
                 &game_dir.join("dgVoodoo.conf"),
@@ -646,10 +848,13 @@ where
         return Err(err);
     }
 
+    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path);
     Ok(build_graphics_status(
         vulkan_probe,
         ActiveWrapper::DgVoodoo2,
         None,
+        selected_gpu,
+        dxvk_hud,
     ))
 }
 
@@ -675,6 +880,7 @@ fn remove_top_level_dxvk_caches(game_dir: &Path) {
 pub fn remove_d3d9_wrapper_with<R>(
     state: &AppState,
     confirm_unknown: bool,
+    settings_path: Option<&Path>,
     vulkan_probe: vulkan::VulkanProbeResult,
     is_game_running: R,
 ) -> Result<GraphicsStatus, LauncherError>
@@ -722,6 +928,7 @@ where
                 ErrorCode::ConfigWriteFailed,
             )?;
             remove_top_level_dxvk_caches(&game_dir);
+            remove_stale_dxvk_log(&game_dir);
         }
         ActiveWrapper::DgVoodoo2 => {
             win32_raii::remove_file_if_exists_clearing_readonly(
@@ -750,13 +957,17 @@ where
                 &manifest_path(&game_dir),
                 ErrorCode::ConfigWriteFailed,
             )?;
+            remove_stale_dxvk_log(&game_dir);
         }
     }
 
+    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path);
     Ok(build_graphics_status(
         vulkan_probe,
         ActiveWrapper::None,
         None,
+        selected_gpu,
+        dxvk_hud,
     ))
 }
 
@@ -764,7 +975,24 @@ where
 pub async fn probe_graphics_status(app: tauri::AppHandle) -> Result<GraphicsStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
-        probe_graphics_status_with(&state, vulkan::probe_vulkan_live())
+        let settings_path = settings::default_settings_path().ok();
+        probe_graphics_status_with_settings(
+            &state,
+            vulkan::probe_vulkan_live(),
+            settings_path.as_deref(),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_graphics_preferences(
+    selected_gpu: Option<SelectedGpu>,
+    dxvk_hud: DxvkHudPreset,
+) -> Result<(), LauncherError> {
+    crate::run_blocking(move || {
+        let settings_path = settings::default_settings_path()?;
+        set_graphics_preferences_at(&settings_path, selected_gpu, dxvk_hud)
     })
     .await
 }
@@ -787,7 +1015,7 @@ pub async fn install_dxvk(
             &settings_path,
             download::download_bytes,
             vulkan::probe_vulkan_live(),
-            crate::staging::is_wrc4_process_running,
+            is_wrc4_process_running,
         )
     })
     .await
@@ -801,12 +1029,7 @@ pub async fn save_dxvk_config(
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
         let settings_path = settings::default_settings_path()?;
-        save_dxvk_config_with(
-            &state,
-            settings,
-            &settings_path,
-            crate::staging::is_wrc4_process_running,
-        )
+        save_dxvk_config_with(&state, settings, &settings_path, is_wrc4_process_running)
     })
     .await
 }
@@ -820,13 +1043,15 @@ pub async fn import_dgvoodoo2(
 ) -> Result<GraphicsStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
+        let settings_path = settings::default_settings_path().ok();
         import_dgvoodoo2_with(
             &state,
             &dll_path,
             conf_path.as_deref(),
             replace_existing,
+            settings_path.as_deref(),
             vulkan::probe_vulkan_live(),
-            crate::staging::is_wrc4_process_running,
+            is_wrc4_process_running,
         )
     })
     .await
@@ -839,11 +1064,13 @@ pub async fn remove_d3d9_wrapper(
 ) -> Result<GraphicsStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
+        let settings_path = settings::default_settings_path().ok();
         remove_d3d9_wrapper_with(
             &state,
             confirm_unknown,
+            settings_path.as_deref(),
             vulkan::probe_vulkan_live(),
-            crate::staging::is_wrc4_process_running,
+            is_wrc4_process_running,
         )
     })
     .await
@@ -878,6 +1105,7 @@ mod tests {
             api_version: Some("1.3.280".to_string()),
             gpu_name: Some("Test GPU".to_string()),
             recommended_dxvk: Some(DxvkVersionId::V2_7_1),
+            gpus: Vec::new(),
         }
     }
 
@@ -1004,8 +1232,9 @@ mod tests {
         .expect_err("save_dxvk_config requires pinned game_dir");
         assert_eq!(err.code, ErrorCode::GameNotFound);
 
-        let err = remove_d3d9_wrapper_with(&state, true, fake_vulkan_available(), || Ok(false))
-            .expect_err("remove_d3d9_wrapper requires pinned game_dir");
+        let err =
+            remove_d3d9_wrapper_with(&state, true, None, fake_vulkan_available(), || Ok(false))
+                .expect_err("remove_d3d9_wrapper requires pinned game_dir");
         assert_eq!(err.code, ErrorCode::GameNotFound);
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1096,7 +1325,7 @@ mod tests {
         std::fs::write(nested_dir.join("keep.dxvk-cache"), b"keep").expect("write nested cache");
 
         let removed =
-            remove_d3d9_wrapper_with(&state, false, fake_vulkan_available(), || Ok(false))
+            remove_d3d9_wrapper_with(&state, false, None, fake_vulkan_available(), || Ok(false))
                 .expect("remove dxvk");
         assert_eq!(removed.active_wrapper, ActiveWrapper::None);
         assert!(!game_dir.join("WRC4.dxvk-cache").exists());
@@ -1126,12 +1355,12 @@ mod tests {
         assert!(!probed.steam_overlay_warning);
 
         let conflict =
-            remove_d3d9_wrapper_with(&state, false, fake_vulkan_available(), || Ok(false))
+            remove_d3d9_wrapper_with(&state, false, None, fake_vulkan_available(), || Ok(false))
                 .expect_err("must require confirm_unknown");
         assert_eq!(conflict.code, ErrorCode::WrapperConflict);
 
         let after_remove =
-            remove_d3d9_wrapper_with(&state, true, fake_vulkan_available(), || Ok(false))
+            remove_d3d9_wrapper_with(&state, true, None, fake_vulkan_available(), || Ok(false))
                 .expect("remove unknown with confirmation");
         assert_eq!(after_remove.active_wrapper, ActiveWrapper::None);
         assert!(!game_dir.join("d3d9.dll").exists());
@@ -1151,6 +1380,7 @@ mod tests {
             &src_dll.to_string_lossy(),
             Some(&src_conf.to_string_lossy()),
             false,
+            None,
             fake_vulkan_available(),
             || Ok(false),
         )
@@ -1165,6 +1395,7 @@ mod tests {
             &src_dll.to_string_lossy(),
             None,
             false,
+            None,
             fake_vulkan_available(),
             || Ok(false),
         )
@@ -1176,6 +1407,7 @@ mod tests {
             &src_dll.to_string_lossy(),
             None,
             true,
+            None,
             fake_vulkan_available(),
             || Ok(false),
         )
@@ -1480,7 +1712,7 @@ mod tests {
         set_file_attributes(&dgv_conf, a2 | FILE_ATTRIBUTE_READONLY.0).expect("set ro conf");
 
         let removed =
-            remove_d3d9_wrapper_with(&state, false, fake_vulkan_available(), || Ok(false))
+            remove_d3d9_wrapper_with(&state, false, None, fake_vulkan_available(), || Ok(false))
                 .expect("remove ro");
         assert_eq!(removed.active_wrapper, ActiveWrapper::None);
         assert!(!d3d9_path.exists());
@@ -1490,7 +1722,7 @@ mod tests {
         std::fs::write(game_dir.join("dxvk.conf"), b"stray").expect("stray dxvk.conf");
         std::fs::write(&dgv_conf, b"stray").expect("stray dgv.conf");
         let cleaned =
-            remove_d3d9_wrapper_with(&state, false, fake_vulkan_available(), || Ok(false))
+            remove_d3d9_wrapper_with(&state, false, None, fake_vulkan_available(), || Ok(false))
                 .expect("none cleanup");
         assert_eq!(cleaned.active_wrapper, ActiveWrapper::None);
         assert!(!game_dir.join("dxvk.conf").exists());
@@ -1503,7 +1735,7 @@ mod tests {
                 .expect("set_len");
         }
         let err_oversized =
-            remove_d3d9_wrapper_with(&state, true, fake_vulkan_available(), || Ok(false))
+            remove_d3d9_wrapper_with(&state, true, None, fake_vulkan_available(), || Ok(false))
                 .expect_err("oversized unknown d3d9 must fail");
         assert_eq!(err_oversized.code, ErrorCode::ConfigWriteFailed);
 
@@ -1546,6 +1778,7 @@ mod tests {
             "C:\\nonexistent\\d3d9.dll",
             None,
             false,
+            None,
             fake_vulkan_available(),
             || Ok(true),
         )
@@ -1553,7 +1786,7 @@ mod tests {
         assert_eq!(err_import.code, ErrorCode::GameRunning);
 
         let err_remove =
-            remove_d3d9_wrapper_with(&state, false, fake_vulkan_available(), || Ok(true))
+            remove_d3d9_wrapper_with(&state, false, None, fake_vulkan_available(), || Ok(true))
                 .expect_err("remove while running");
         assert_eq!(err_remove.code, ErrorCode::GameRunning);
 
@@ -1577,6 +1810,7 @@ mod tests {
                 "C:\\fake\\d3d9.dll",
                 None,
                 false,
+                None,
                 fake_vulkan_available(),
                 || Ok(false),
             )
@@ -1646,6 +1880,7 @@ mod tests {
                     &bad_path,
                     None,
                     false,
+                    None,
                     fake_vulkan_available(),
                     || Ok(false),
                 )
@@ -1661,6 +1896,7 @@ mod tests {
                 &x64_dll.to_string_lossy(),
                 None,
                 false,
+                None,
                 fake_vulkan_available(),
                 || Ok(false),
             )
@@ -1681,6 +1917,7 @@ mod tests {
                 &oversized_dll.to_string_lossy(),
                 None,
                 false,
+                None,
                 fake_vulkan_available(),
                 || Ok(false),
             )
@@ -1702,6 +1939,7 @@ mod tests {
                 &valid_dll.to_string_lossy(),
                 Some(&oversized_conf.to_string_lossy()),
                 false,
+                None,
                 fake_vulkan_available(),
                 || Ok(false),
             )
@@ -1729,6 +1967,7 @@ mod tests {
             &valid_dll.to_string_lossy(),
             Some("   "),
             true,
+            None,
             fake_vulkan_available(),
             || Ok(false),
         )
@@ -1736,6 +1975,165 @@ mod tests {
         assert_eq!(imported.active_wrapper, ActiveWrapper::DgVoodoo2);
         assert!(!game_dir.join("dxvk.conf").exists());
         assert!(read_manifest(&game_dir).is_some_and(|m| !m.has_dgvoodoo_conf));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_dxvk_conf_preserves_comments_unknown_keys_and_drops_duplicate_managed_keys() {
+        let dir = unique_temp_dir("dxvk_conf_preserve");
+        let game_dir = dir.join("game");
+        std::fs::create_dir_all(&game_dir).expect("mkdir");
+        let settings_path = dir.join("settings.json");
+
+        let state = AppState::new();
+        state.set_game_dir(game_dir.clone()).expect("pin");
+
+        let initial = "\u{FEFF}# User comment\n; Semi comment\nd3d9.maxFrameRate = 30\nd3d9.customFlag = True\nd3d9.maxFrameRate = 45\n\nd3d9.dpiAware = False\n";
+        std::fs::write(game_dir.join("dxvk.conf"), initial).expect("write initial");
+
+        save_dxvk_config_with(&state, DxvkSettings::default(), &settings_path, || {
+            Ok(false)
+        })
+        .expect("save dxvk conf");
+
+        let saved = std::fs::read_to_string(game_dir.join("dxvk.conf")).expect("read saved");
+        assert!(!saved.starts_with('\u{FEFF}'));
+        assert!(saved.contains("# User comment\r\n"));
+        assert!(saved.contains("; Semi comment\r\n"));
+        assert!(saved.contains("d3d9.customFlag = True\r\n"));
+        assert_eq!(saved.matches("d3d9.maxFrameRate =").count(), 1);
+        assert!(saved.contains("d3d9.maxFrameRate = 60\r\n"));
+        assert!(saved.contains("d3d9.dpiAware = True\r\n"));
+
+        // Invalid UTF-8 fails loud.
+        std::fs::write(game_dir.join("dxvk.conf"), [0xFF, 0xFE, 0x00]).expect("write bad utf8");
+        let err = save_dxvk_config_with(&state, DxvkSettings::default(), &settings_path, || {
+            Ok(false)
+        })
+        .expect_err("invalid utf8 must fail loud");
+        assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn set_graphics_preferences_persists_and_rejects_control_chars() {
+        let dir = unique_temp_dir("gfx_prefs");
+        let settings_path = dir.join("settings.json");
+
+        let gpu = crate::dto::SelectedGpu {
+            device_name: "RTX 4070".to_string(),
+            device_uuid: Some("00112233445566778899aabbccddeeff".to_string()),
+        };
+        set_graphics_preferences_at(
+            &settings_path,
+            Some(gpu.clone()),
+            crate::dto::DxvkHudPreset::FpsGpu,
+        )
+        .expect("save prefs");
+
+        let loaded = settings::load_from_path(&settings_path).expect("load");
+        assert_eq!(loaded.selected_gpu, Some(gpu));
+        assert_eq!(loaded.dxvk_hud, crate::dto::DxvkHudPreset::FpsGpu);
+
+        let bad_gpu = crate::dto::SelectedGpu {
+            device_name: "Bad\0GPU".to_string(),
+            device_uuid: None,
+        };
+        assert_eq!(
+            set_graphics_preferences_at(
+                &settings_path,
+                Some(bad_gpu),
+                crate::dto::DxvkHudPreset::Off
+            )
+            .expect_err("NUL in gpu name must fail")
+            .code,
+            ErrorCode::ConfigWriteFailed
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_wrapper_clears_readonly_dxvk_log_and_skips_directory() {
+        let dir = unique_temp_dir("dxvk_log_cleanup");
+        let game_dir = dir.join("game");
+        std::fs::create_dir_all(&game_dir).expect("mkdir");
+        let state = AppState::new();
+        state.set_game_dir(game_dir.clone()).expect("pin");
+
+        let log_file = game_dir.join("WRC4_d3d9.log");
+        std::fs::write(&log_file, b"log").expect("write log");
+        let attrs = win32_raii::get_file_attributes(&log_file).expect("attrs");
+        win32_raii::set_file_attributes(
+            &log_file,
+            attrs | windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY.0,
+        )
+        .expect("set ro");
+
+        remove_d3d9_wrapper_with(&state, false, None, fake_vulkan_available(), || Ok(false))
+            .expect("remove none cleans up log");
+        assert!(!log_file.exists());
+
+        // Directory named WRC4_d3d9.log is not removed.
+        std::fs::create_dir_all(&log_file).expect("mkdir log_file");
+        remove_d3d9_wrapper_with(&state, false, None, fake_vulkan_available(), || Ok(false))
+            .expect("remove none skips dir");
+        assert!(log_file.is_dir());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn import_dgvoodoo2_and_remove_wrapper_preserve_gpu_and_hud_prefs() {
+        let dir = unique_temp_dir("preserve_prefs");
+        let game_dir = dir.join("game");
+        std::fs::create_dir_all(&game_dir).expect("create game dir");
+        let src_dir = dir.join("src");
+        std::fs::create_dir_all(&src_dir).expect("create src dir");
+        let settings_path = dir.join("settings.json");
+
+        let state = AppState::new();
+        state.set_game_dir(game_dir.clone()).expect("pin game_dir");
+
+        let preferred_gpu = SelectedGpu {
+            device_name: "Test GPU".to_string(),
+            device_uuid: Some("a".repeat(32)),
+        };
+        set_graphics_preferences_at(
+            &settings_path,
+            Some(preferred_gpu.clone()),
+            DxvkHudPreset::Full,
+        )
+        .expect("persist gpu and hud prefs");
+
+        let src_dll = src_dir.join("D3D9.dll");
+        std::fs::write(&src_dll, minimal_pe(0x014C, 0x010B)).expect("write 32-bit dll");
+
+        let imported = import_dgvoodoo2_with(
+            &state,
+            &src_dll.to_string_lossy(),
+            None,
+            false,
+            Some(&settings_path),
+            fake_vulkan_available(),
+            || Ok(false),
+        )
+        .expect("import dgvoodoo2");
+        assert_eq!(imported.selected_gpu.as_ref(), Some(&preferred_gpu));
+        assert_eq!(imported.dxvk_hud, DxvkHudPreset::Full);
+
+        let removed = remove_d3d9_wrapper_with(
+            &state,
+            false,
+            Some(&settings_path),
+            fake_vulkan_available(),
+            || Ok(false),
+        )
+        .expect("remove dgvoodoo2");
+        assert_eq!(removed.selected_gpu.as_ref(), Some(&preferred_gpu));
+        assert_eq!(removed.dxvk_hud, DxvkHudPreset::Full);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

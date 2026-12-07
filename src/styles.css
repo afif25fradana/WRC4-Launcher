@@ -955,8 +955,19 @@ form > .panel-section + .panel-section {
   max-width: 780px;
 }
 
+.dxvk-gpu-field {
+  max-width: 780px;
+  margin-top: 12px;
+}
+
 .dxvk-grid {
   margin-top: 12px;
+}
+
+@media (min-width: 761px) {
+  .dxvk-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .field {

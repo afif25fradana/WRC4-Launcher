@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::{AffinityMode, DxvkSettings};
+use crate::dto::{AffinityMode, DxvkHudPreset, DxvkSettings, SelectedGpu};
 use crate::error::{ErrorCode, LauncherError};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -13,9 +13,16 @@ pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase")]
 pub struct LauncherSettings {
     pub schema_version: u32,
+    #[serde(default)]
     pub manual_game_dir: Option<String>,
+    #[serde(default)]
     pub preferred_affinity_mode: AffinityMode,
+    #[serde(default)]
     pub last_dxvk_settings: DxvkSettings,
+    #[serde(default)]
+    pub selected_gpu: Option<SelectedGpu>,
+    #[serde(default)]
+    pub dxvk_hud: DxvkHudPreset,
 }
 
 impl Default for LauncherSettings {
@@ -25,6 +32,8 @@ impl Default for LauncherSettings {
             manual_game_dir: None,
             preferred_affinity_mode: AffinityMode::Default,
             last_dxvk_settings: DxvkSettings::default(),
+            selected_gpu: None,
+            dxvk_hud: DxvkHudPreset::Off,
         }
     }
 }
@@ -184,7 +193,9 @@ mod tests {
                     "dpiAware": true,
                     "allowFse": false,
                     "enableGraphicsPipelineLibrary": "Auto"
-                }
+                },
+                "selectedGpu": null,
+                "dxvkHud": "Off"
             })
         );
     }
@@ -231,6 +242,8 @@ mod tests {
                 allow_fse: true,
                 enable_graphics_pipeline_library: GraphicsPipelineLibraryMode::True,
             },
+            selected_gpu: None,
+            dxvk_hud: DxvkHudPreset::Off,
         };
         save_to_path(&path, &first).expect("save first settings");
         let loaded = load_from_path(&path).expect("load first settings");
@@ -350,6 +363,50 @@ mod tests {
 
         let io_err = load_or_recover_corrupt_from_path(&dir).expect_err("directory must fail loud");
         assert_eq!(io_err.code, ErrorCode::ConfigParseFailed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v011_settings_json_deserializes_with_new_field_defaults_while_empty_object_fails() {
+        let dir = unique_temp_dir("v011_upgrade");
+        let v011_path = dir.join("v011.json");
+        std::fs::write(
+            &v011_path,
+            r#"{
+                "schemaVersion": 1,
+                "manualGameDir": "D:\\Games\\WRC 4",
+                "preferredAffinityMode": "SoftPCores",
+                "lastDxvkSettings": {
+                    "maxFrameRate": 120,
+                    "presentInterval": 0
+                }
+            }"#,
+        )
+        .expect("write v011");
+
+        let loaded = load_from_path(&v011_path).expect("v0.1.1 payload should deserialize");
+        assert_eq!(loaded.schema_version, 1);
+        assert_eq!(loaded.manual_game_dir.as_deref(), Some(r"D:\Games\WRC 4"));
+        assert_eq!(loaded.preferred_affinity_mode, AffinityMode::SoftPCores);
+        assert_eq!(loaded.last_dxvk_settings.max_frame_rate, 120);
+        assert_eq!(loaded.last_dxvk_settings.present_interval, 0);
+        assert!(loaded.last_dxvk_settings.dpi_aware);
+        assert_eq!(loaded.selected_gpu, None);
+        assert_eq!(loaded.dxvk_hud, crate::dto::DxvkHudPreset::Off);
+
+        let empty_obj = dir.join("empty.json");
+        std::fs::write(&empty_obj, "{}").expect("write empty obj");
+        assert_eq!(
+            load_from_path(&empty_obj)
+                .expect_err("empty object must fail ConfigParseFailed")
+                .code,
+            ErrorCode::ConfigParseFailed
+        );
+        let recovered =
+            load_or_recover_corrupt_from_path(&empty_obj).expect("empty object recovers");
+        assert_eq!(recovered, LauncherSettings::default());
+        assert!(dir.join("empty.json.corrupt").is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -9,15 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::Manager;
-use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, WIN32_ERROR};
-use windows::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
-};
 
 use crate::dto::{DeployMode, StagingEntry, StagingStatus};
 use crate::error::{ErrorCode, LauncherError};
 use crate::win32_raii::{
-    FileReadOnlyGuard, OwnedHandle, TempFileGuard, replace_file_atomic_with_code,
+    FileReadOnlyGuard, TempFileGuard, is_wrc4_process_running, replace_file_atomic_with_code,
     write_bytes_atomic,
 };
 use crate::{AppState, strip_verbatim_drive_prefix};
@@ -28,7 +24,6 @@ const STAGING_SUBDIR: &str = "staging";
 const VANILLA_BACKUP_SUBDIR: &str = "vanilla_backup";
 const STAGING_MANIFEST_FILE: &str = "staging_manifest.json";
 const MIXFILES_LST_FILE: &str = "MIXFILES.LST";
-const WRC4_PROCESS_NAME: &str = "WRC4.exe";
 const HASH_BUFFER_SIZE: usize = 65536;
 
 static STAGING_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -236,66 +231,6 @@ pub async fn restore_vanilla_file(
         )
     })
     .await
-}
-
-pub(crate) fn is_wrc4_process_running() -> Result<bool, LauncherError> {
-    // SAFETY: `TH32CS_SNAPPROCESS` with PID `0` captures a read-only system process snapshot.
-    let raw_snapshot =
-        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|err| {
-            LauncherError::new(
-                ErrorCode::Win32ApiError,
-                "Failed to snapshot running Windows processes",
-            )
-            .with_detail(err.to_string())
-        })?;
-
-    let snapshot = OwnedHandle::new(raw_snapshot).ok_or_else(|| {
-        LauncherError::new(
-            ErrorCode::Win32ApiError,
-            "Process snapshot returned an invalid handle",
-        )
-    })?;
-
-    let mut entry = PROCESSENTRY32W {
-        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-        ..Default::default()
-    };
-
-    // SAFETY: `snapshot` is a valid `TH32CS_SNAPPROCESS` handle and `entry.dwSize` is initialized.
-    if let Err(err) = unsafe { Process32FirstW(snapshot.as_raw(), &mut entry) } {
-        if WIN32_ERROR::from_error(&err) == Some(ERROR_NO_MORE_FILES) {
-            return Ok(false);
-        }
-        return Err(LauncherError::new(
-            ErrorCode::Win32ApiError,
-            "Failed to enumerate running Windows processes",
-        )
-        .with_detail(err.to_string()));
-    }
-
-    loop {
-        let nul_pos = entry
-            .szExeFile
-            .iter()
-            .position(|&c| c == 0)
-            .unwrap_or(entry.szExeFile.len());
-        let exe_name = String::from_utf16_lossy(&entry.szExeFile[..nul_pos]);
-        if exe_name.eq_ignore_ascii_case(WRC4_PROCESS_NAME) {
-            return Ok(true);
-        }
-
-        // SAFETY: `snapshot` and `entry` remain valid across `Process32NextW` iterations.
-        if let Err(err) = unsafe { Process32NextW(snapshot.as_raw(), &mut entry) } {
-            if WIN32_ERROR::from_error(&err) == Some(ERROR_NO_MORE_FILES) {
-                return Ok(false);
-            }
-            return Err(LauncherError::new(
-                ErrorCode::Win32ApiError,
-                "Failed to advance Windows process enumeration",
-            )
-            .with_detail(err.to_string()));
-        }
-    }
 }
 
 fn format_sha256_hex(digest: &[u8]) -> String {

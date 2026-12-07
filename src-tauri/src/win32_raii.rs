@@ -4,13 +4,20 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, WIN32_ERROR,
+};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_FLAGS_AND_ATTRIBUTES, GetFileAttributesW,
     INVALID_FILE_ATTRIBUTES, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW, SetFileAttributesW,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::core::{PCWSTR, PWSTR};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::{PCWSTR, PWSTR, init_sta, w};
 
 use crate::error::{ErrorCode, LauncherError};
 
@@ -371,6 +378,121 @@ impl Drop for SuspendedProcessGuard {
             };
         }
     }
+}
+
+pub(crate) fn is_wrc4_process_running() -> Result<bool, LauncherError> {
+    const WRC4_PROCESS_NAME: &str = "WRC4.exe";
+    // SAFETY: `TH32CS_SNAPPROCESS` with PID `0` captures a read-only system process snapshot.
+    let raw_snapshot =
+        unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|err| {
+            LauncherError::new(
+                ErrorCode::Win32ApiError,
+                "Failed to snapshot running Windows processes",
+            )
+            .with_detail(err.to_string())
+        })?;
+
+    let snapshot = OwnedHandle::new(raw_snapshot).ok_or_else(|| {
+        LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "Process snapshot returned an invalid handle",
+        )
+    })?;
+
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+
+    // SAFETY: `snapshot` is a valid `TH32CS_SNAPPROCESS` handle and `entry.dwSize` is initialized.
+    if let Err(err) = unsafe { Process32FirstW(snapshot.as_raw(), &mut entry) } {
+        if WIN32_ERROR::from_error(&err) == Some(ERROR_NO_MORE_FILES) {
+            return Ok(false);
+        }
+        return Err(LauncherError::new(
+            ErrorCode::Win32ApiError,
+            "Failed to enumerate running Windows processes",
+        )
+        .with_detail(err.to_string()));
+    }
+
+    loop {
+        let nul_pos = entry
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(entry.szExeFile.len());
+        let exe_name = String::from_utf16_lossy(&entry.szExeFile[..nul_pos]);
+        if exe_name.eq_ignore_ascii_case(WRC4_PROCESS_NAME) {
+            return Ok(true);
+        }
+
+        // SAFETY: `snapshot` and `entry` remain valid across `Process32NextW` iterations.
+        if let Err(err) = unsafe { Process32NextW(snapshot.as_raw(), &mut entry) } {
+            if WIN32_ERROR::from_error(&err) == Some(ERROR_NO_MORE_FILES) {
+                return Ok(false);
+            }
+            return Err(LauncherError::new(
+                ErrorCode::Win32ApiError,
+                "Failed to advance Windows process enumeration",
+            )
+            .with_detail(err.to_string()));
+        }
+    }
+}
+
+pub(crate) fn run_on_sta_thread<T, F>(f: F) -> Result<T, LauncherError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, LauncherError> + Send + 'static,
+{
+    let handle = std::thread::spawn(move || {
+        let _sta = init_sta().map_err(|err| {
+            LauncherError::new(ErrorCode::Win32ApiError, "Failed to initialize COM STA")
+                .with_detail(err.to_string())
+        })?;
+        // Scope all COM/Shell objects inside `f()` so they drop before `_sta`.
+        f()
+    });
+
+    handle.join().map_err(|_| {
+        LauncherError::new(ErrorCode::Win32ApiError, "COM STA worker thread panicked")
+    })?
+}
+
+pub(crate) fn open_path_in_shell(path: &Path) -> Result<(), LauncherError> {
+    if path.to_string_lossy().chars().any(char::is_control) {
+        return Err(LauncherError::new(
+            ErrorCode::InvalidGameDir,
+            "Path must not contain control characters",
+        ));
+    }
+    let cleaned = crate::strip_verbatim_drive_prefix(path);
+    crate::reject_unc_path(&cleaned)?;
+    let wide = to_wide_null(cleaned.as_os_str())?;
+
+    run_on_sta_thread(move || {
+        // SAFETY: COM STA is initialized; `wide` is a valid NUL-terminated UTF-16 path and `w!("open")` is a static wide literal.
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                PCWSTR(wide.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        let code = hinst.0 as isize;
+        if code <= 32 {
+            return Err(LauncherError::new(
+                ErrorCode::Win32ApiError,
+                "Failed to open target in Windows Explorer",
+            )
+            .with_detail(format!("ShellExecuteW returned {code}")));
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -798,5 +920,23 @@ mod tests {
         assert_eq!(missing_err.code, ErrorCode::ConfigParseFailed);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_path_in_shell_rejects_control_characters() {
+        use super::open_path_in_shell;
+        use crate::error::ErrorCode;
+        use std::path::Path;
+
+        for bad in [
+            "C:\\Games\\WRC4\n",
+            "C:\\Games\\WRC4\r",
+            "C:\\Games\\WRC4\0",
+            "C:\\Games\\WRC4\x1b",
+        ] {
+            let err = open_path_in_shell(Path::new(bad))
+                .expect_err("control characters in path must fail");
+            assert_eq!(err.code, ErrorCode::InvalidGameDir);
+        }
     }
 }

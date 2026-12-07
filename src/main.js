@@ -111,6 +111,12 @@ const api = {
   probeGraphicsStatus() {
     return this.invoke("probe_graphics_status");
   },
+  setGraphicsPreferences(selectedGpu, dxvkHud) {
+    return this.invoke("set_graphics_preferences", { selectedGpu, dxvkHud });
+  },
+  openLauncherTarget(target) {
+    return this.invoke("open_launcher_target", { target });
+  },
   installDxvk(version, settings, replaceExisting) {
     return this.invoke("install_dxvk", { version, settings, replaceExisting });
   },
@@ -186,6 +192,8 @@ const state = {
     configSave: false,
     dxvkInstall: false,
     dxvkConfSave: false,
+    graphicsPrefs: false,
+    openTarget: false,
     dgVoodooImport: false,
     wrapperRemove: false,
     firewall: false,
@@ -219,6 +227,7 @@ function cacheDom() {
   dom.launchFeedbackSlot = document.getElementById("launch-feedback-slot");
 
   dom.btnBrowseGameDir = document.getElementById("btn-browse-game-dir");
+  dom.btnOpenGameDir = document.getElementById("btn-open-game-dir");
   dom.envGameDir = document.getElementById("env-game-dir");
   dom.envGameDirSource = document.getElementById("env-game-dir-source");
   dom.envSteamStatus = document.getElementById("env-steam-status");
@@ -242,6 +251,7 @@ function cacheDom() {
   dom.configCloudWarning = document.getElementById("config-cloud-warning");
   dom.configForm = document.getElementById("config-form");
   dom.configFileBadge = document.getElementById("config-file-badge");
+  dom.btnOpenConfigDir = document.getElementById("btn-open-config-dir");
   dom.configPathText = document.getElementById("config-path-text");
   dom.cfgReadOnly = document.getElementById("cfg-read-only");
   dom.cfgWidth = document.getElementById("cfg-width");
@@ -272,11 +282,15 @@ function cacheDom() {
   dom.gfxVulkanAdvisory = document.getElementById("gfx-vulkan-advisory");
 
   dom.dxvkVersionRadios = Array.from(document.querySelectorAll('input[name="dxvkVersion"]'));
+  dom.dxvkGpuField = document.getElementById("dxvk-gpu-field");
+  dom.dxvkPreferredGpu = document.getElementById("dxvk-preferred-gpu");
   dom.dxvkMaxFps = document.getElementById("dxvk-max-fps");
   dom.dxvkPresentInterval = document.getElementById("dxvk-present-interval");
   dom.dxvkGpl = document.getElementById("dxvk-gpl");
+  dom.dxvkHud = document.getElementById("dxvk-hud");
   dom.dxvkDpiAware = document.getElementById("dxvk-dpi-aware");
   dom.dxvkAllowFse = document.getElementById("dxvk-allow-fse");
+  dom.btnOpenDxvkLog = document.getElementById("btn-open-dxvk-log");
   dom.btnInstallDxvk = document.getElementById("btn-install-dxvk");
   dom.btnSaveDxvkConf = document.getElementById("btn-save-dxvk-conf");
 
@@ -359,6 +373,8 @@ function hasAnyBusyOperation() {
     b.configSave ||
     b.dxvkInstall ||
     b.dxvkConfSave ||
+    b.graphicsPrefs ||
+    b.openTarget ||
     b.dgVoodooImport ||
     b.wrapperRemove ||
     b.firewall ||
@@ -716,6 +732,7 @@ function renderPreflight() {
   const envFailed = isEnvFailed();
 
   dom.btnBrowseGameDir.disabled = hasAnyBusyOperation();
+  dom.btnOpenGameDir.disabled = !hasGameDir || hasAnyBusyOperation();
 
   if (!env) {
     if (envFailed) {
@@ -1127,9 +1144,79 @@ function renderConfigView() {
   }
 
   const anyBusy = hasAnyBusyOperation();
+  dom.btnOpenConfigDir.disabled = !env || anyBusy;
   dom.btnSaveConfig.disabled = anyBusy;
   setButtonText(dom.btnSaveConfig, state.busy.configSave ? "Saving Config.ini..." : "Save Config.ini");
   dom.btnResetConfig.disabled = anyBusy;
+}
+
+function findMatchingGpuIndex(gpus, selectedGpu) {
+  if (!selectedGpu || !Array.isArray(gpus)) {
+    return -1;
+  }
+  if (selectedGpu.deviceUuid) {
+    const byUuid = gpus.findIndex((gpu) => gpu.deviceUuid === selectedGpu.deviceUuid);
+    if (byUuid !== -1) {
+      return byUuid;
+    }
+  }
+  return gpus.findIndex((gpu) => gpu.deviceName === selectedGpu.deviceName);
+}
+
+function formatGpuOptionLabel(gpu) {
+  const kind = gpu.isDiscrete ? "Discrete" : "Integrated";
+  const parts = [kind];
+  if (gpu.apiVersion) {
+    parts.push("Vulkan " + gpu.apiVersion);
+  }
+  if (gpu.nameAmbiguous) {
+    parts.push("duplicate name");
+  }
+  return gpu.deviceName + " (" + parts.join(", ") + ")";
+}
+
+function syncGraphicsPreferencesControls() {
+  const gfx = state.graphics;
+  const gpus = gfx && Array.isArray(gfx.gpus) ? gfx.gpus : [];
+  const selectedGpu = gfx && gfx.selectedGpu ? gfx.selectedGpu : null;
+  const showGpuField = Boolean(gfx) && (gpus.length > 1 || selectedGpu !== null);
+
+  dom.dxvkGpuField.hidden = !showGpuField;
+
+  const options = [];
+  const autoOpt = el("option", null, "Auto (recommended)");
+  autoOpt.value = "";
+  options.push(autoOpt);
+
+  let matchedIndex = -1;
+  if (showGpuField) {
+    matchedIndex = findMatchingGpuIndex(gpus, selectedGpu);
+    gpus.forEach((gpu, index) => {
+      const opt = el("option", null, formatGpuOptionLabel(gpu));
+      opt.value = String(index);
+      options.push(opt);
+    });
+    if (selectedGpu !== null && matchedIndex === -1) {
+      const missingOpt = el(
+        "option",
+        null,
+        selectedGpu.deviceName + " (Unavailable — reset to Auto)"
+      );
+      missingOpt.value = "__unavailable__";
+      options.push(missingOpt);
+    }
+  }
+
+  dom.dxvkPreferredGpu.replaceChildren(...options);
+  if (!showGpuField || selectedGpu === null) {
+    dom.dxvkPreferredGpu.value = "";
+  } else if (matchedIndex !== -1) {
+    dom.dxvkPreferredGpu.value = String(matchedIndex);
+  } else {
+    dom.dxvkPreferredGpu.value = "__unavailable__";
+  }
+
+  dom.dxvkHud.value = gfx && gfx.dxvkHud ? gfx.dxvkHud : "Off";
 }
 
 function syncDxvkFormFromDraft() {
@@ -1247,15 +1334,20 @@ function renderGraphicsView() {
 
   const busyAnyGfx = !hasGameDir || hasAnyBusyOperation();
 
+  syncGraphicsPreferencesControls();
+
+  dom.btnOpenDxvkLog.disabled = busyAnyGfx;
   dom.btnRemoveWrapper.disabled = busyAnyGfx;
   setButtonText(dom.btnRemoveWrapper, state.busy.wrapperRemove ? "Removing..." : "Remove wrapper");
 
   for (const radio of dom.dxvkVersionRadios) {
     radio.disabled = busyAnyGfx;
   }
+  dom.dxvkPreferredGpu.disabled = busyAnyGfx;
   dom.dxvkMaxFps.disabled = busyAnyGfx;
   dom.dxvkPresentInterval.disabled = busyAnyGfx;
   dom.dxvkGpl.disabled = busyAnyGfx;
+  dom.dxvkHud.disabled = busyAnyGfx;
   dom.dxvkDpiAware.disabled = busyAnyGfx;
   dom.dxvkAllowFse.disabled = busyAnyGfx;
 
@@ -1591,7 +1683,7 @@ async function initializeApp() {
       state.notices.config = {
         tone: "info",
         title: "Config.ini not found",
-        text: "Default settings (800x600 at 60 Hz) are loaded. Saving will create Config.ini and an immutable Config.ini.bak baseline.",
+        text: "Default settings (800x600 at 60 Hz) are loaded. Saving will create Config.ini and an immutable baseline at %APPDATA%\\WRC4-Launcher\\backups\\Config.ini.bak (outside Steam Auto-Cloud).",
         detail: err.detail,
       };
     } else {
@@ -1754,7 +1846,7 @@ async function handleBrowseGameDir() {
           state.notices.config = {
             tone: "info",
             title: "Config.ini not found",
-            text: "Default settings (800x600 at 60 Hz) are loaded. Saving will create Config.ini and an immutable Config.ini.bak baseline.",
+            text: "Default settings (800x600 at 60 Hz) are loaded. Saving will create Config.ini and an immutable baseline at %APPDATA%\\WRC4-Launcher\\backups\\Config.ini.bak (outside Steam Auto-Cloud).",
             detail: err.detail,
           };
         } else {
@@ -1961,7 +2053,7 @@ async function handleSaveConfig(event) {
 
     let backupNote = "No backup change needed.";
     if (result.baselineBackupCreated) {
-      backupNote = "Created baseline Config.ini.bak.";
+      backupNote = "Created baseline %APPDATA%\\WRC4-Launcher\\backups\\Config.ini.bak.";
     } else if (result.backupCreated) {
       backupNote = "Updated backup before writing.";
     }
@@ -2160,6 +2252,130 @@ async function handleSaveDxvkConf() {
   } finally {
     state.busy.dxvkConfSave = false;
     renderAll();
+  }
+}
+
+async function handleSaveGraphicsPreferences(triggerEl) {
+  if (hasAnyBusyOperation() || !state.graphics) {
+    return;
+  }
+
+  const gpuValue = dom.dxvkPreferredGpu.value;
+  let nextSelectedGpu = null;
+  if (gpuValue === "__unavailable__") {
+    nextSelectedGpu = state.graphics.selectedGpu || null;
+  } else if (gpuValue !== "") {
+    const idx = Number(gpuValue);
+    const gpus = Array.isArray(state.graphics.gpus) ? state.graphics.gpus : [];
+    const chosen = Number.isInteger(idx) && idx >= 0 && idx < gpus.length ? gpus[idx] : null;
+    if (chosen) {
+      nextSelectedGpu = {
+        deviceName: chosen.deviceName,
+        deviceUuid: chosen.deviceUuid || null,
+      };
+    }
+  }
+
+  const nextDxvkHud = dom.dxvkHud.value || "Off";
+  let shouldRevealNotice = false;
+
+  state.busy.graphicsPrefs = true;
+  renderAll();
+
+  try {
+    await api.setGraphicsPreferences(nextSelectedGpu, nextDxvkHud);
+    if (state.graphics) {
+      state.graphics.selectedGpu = nextSelectedGpu;
+      state.graphics.dxvkHud = nextDxvkHud;
+    }
+    state.notices.graphics = {
+      tone: "ok",
+      title: "Graphics preferences saved",
+      text: "Updated preferred GPU and DXVK HUD settings.",
+      detail: null,
+    };
+  } catch (rawErr) {
+    setGraphicsErrorNotice(normalizeError(rawErr), "Could not save graphics preferences");
+    shouldRevealNotice = true;
+  } finally {
+    state.busy.graphicsPrefs = false;
+    renderAll();
+    if (shouldRevealNotice) {
+      revealNoticeSlot(dom.graphicsNoticeSlot);
+    }
+    restoreFocusIfLost(triggerEl);
+  }
+}
+
+async function handleOpenLauncherTarget(target, triggerEl) {
+  if (hasAnyBusyOperation()) {
+    return;
+  }
+
+  let revealSlot = null;
+  state.busy.openTarget = true;
+  renderAll();
+
+  try {
+    await api.openLauncherTarget(target);
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    if (target === "GameDir") {
+      state.notices.dir =
+        err.code === "NOT_FOUND"
+          ? {
+              tone: "warn",
+              title: "Game folder not found",
+              text: err.message,
+              detail: err.detail,
+            }
+          : {
+              tone: "err",
+              title: "Could not open game folder (" + err.code + ")",
+              text: err.message,
+              detail: err.detail,
+            };
+      revealSlot = dom.preflightDirNotice;
+    } else if (target === "ConfigDir") {
+      state.notices.config =
+        err.code === "NOT_FOUND"
+          ? {
+              tone: "info",
+              title: "Config folder not created yet",
+              text: "Milestone\\WRC4 does not exist yet. Save Config.ini or launch WRC 4 once to create it.",
+              detail: err.detail,
+            }
+          : {
+              tone: "err",
+              title: "Could not open config folder (" + err.code + ")",
+              text: err.message,
+              detail: err.detail,
+            };
+      revealSlot = dom.configNoticeSlot;
+    } else if (target === "DxvkLog") {
+      state.notices.graphics =
+        err.code === "NOT_FOUND"
+          ? {
+              tone: "info",
+              title: "DXVK log not found yet",
+              text: "WRC4_d3d9.log does not exist yet. Install DXVK and launch WRC 4 once to generate it.",
+              detail: err.detail,
+            }
+          : {
+              tone: "err",
+              title: "Could not open DXVK log (" + err.code + ")",
+              text: err.message,
+              detail: err.detail,
+            };
+      revealSlot = dom.graphicsNoticeSlot;
+    }
+  } finally {
+    state.busy.openTarget = false;
+    renderAll();
+    if (revealSlot) {
+      revealNoticeSlot(revealSlot);
+    }
+    restoreFocusIfLost(triggerEl);
   }
 }
 
@@ -2614,6 +2830,7 @@ function bindEvents() {
 
   dom.btnRefreshAll.addEventListener("click", initializeApp);
   dom.btnBrowseGameDir.addEventListener("click", handleBrowseGameDir);
+  dom.btnOpenGameDir.addEventListener("click", () => handleOpenLauncherTarget("GameDir", dom.btnOpenGameDir));
   dom.btnFirewallEnable.addEventListener("click", () => handleFirewallToggle(true));
   dom.btnFirewallDisable.addEventListener("click", () => handleFirewallToggle(false));
   dom.btnLaunchWrc4.addEventListener("click", handleLaunchWrc4);
@@ -2633,6 +2850,7 @@ function bindEvents() {
   });
   dom.configForm.addEventListener("submit", handleSaveConfig);
   dom.btnResetConfig.addEventListener("click", handleDiscardConfig);
+  dom.btnOpenConfigDir.addEventListener("click", () => handleOpenLauncherTarget("ConfigDir", dom.btnOpenConfigDir));
 
   for (const radio of dom.dxvkVersionRadios) {
     radio.addEventListener("change", () => {
@@ -2641,6 +2859,9 @@ function bindEvents() {
       }
     });
   }
+  dom.dxvkPreferredGpu.addEventListener("change", () => handleSaveGraphicsPreferences(dom.dxvkPreferredGpu));
+  dom.dxvkHud.addEventListener("change", () => handleSaveGraphicsPreferences(dom.dxvkHud));
+  dom.btnOpenDxvkLog.addEventListener("click", () => handleOpenLauncherTarget("DxvkLog", dom.btnOpenDxvkLog));
   dom.btnInstallDxvk.addEventListener("click", handleInstallDxvk);
   dom.btnSaveDxvkConf.addEventListener("click", handleSaveDxvkConf);
   dom.btnPickDgVoodooDll.addEventListener("click", handlePickDgVoodooDll);

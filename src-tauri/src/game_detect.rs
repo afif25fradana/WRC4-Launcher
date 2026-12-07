@@ -22,6 +22,8 @@ use crate::win32_raii::{CoTaskMemPwstr, OwnedHandle, is_file_read_only};
 pub(crate) const WRC4_APP_ID: &str = "256330";
 const STEAM_CLOUD_WARNING: &str =
     "Steam Cloud is enabled for WRC 4 and may overwrite Config.ini on launch.";
+const STEAM_CLOUD_PARSE_WARNING: &str = "Unable to verify Steam Cloud status for WRC 4 (malformed Steam VDF); check Steam Cloud settings before launching.";
+const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VdfValue {
@@ -32,12 +34,13 @@ pub enum VdfValue {
 #[derive(Debug, Clone)]
 pub struct EnvironmentProbe {
     pub steam_root: Option<PathBuf>,
+    pub active_user: Option<u32>,
     pub config_path: PathBuf,
     pub settings_path: PathBuf,
     pub steam_running: bool,
 }
 
-pub fn default_wrc4_config_path() -> Result<PathBuf, LauncherError> {
+pub fn default_roaming_appdata_dir() -> Result<PathBuf, LauncherError> {
     // SAFETY: `FOLDERID_RoamingAppData` is a valid static GUID and `SHGetKnownFolderPath` returns a CoTaskMem-allocated PWSTR.
     let ptr = unsafe { SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, None) }
         .map_err(|err| {
@@ -56,7 +59,11 @@ pub fn default_wrc4_config_path() -> Result<PathBuf, LauncherError> {
         )
         .with_detail(err.to_string())
     })?;
-    Ok(PathBuf::from(appdata)
+    Ok(PathBuf::from(appdata))
+}
+
+pub fn default_wrc4_config_path() -> Result<PathBuf, LauncherError> {
+    Ok(default_roaming_appdata_dir()?
         .join("Milestone")
         .join("WRC4")
         .join("Config.ini"))
@@ -230,6 +237,7 @@ fn lex_vdf(input: &str) -> Result<Vec<VdfToken>, LauncherError> {
 }
 
 pub fn parse_vdf(input: &str) -> Result<Vec<(String, VdfValue)>, LauncherError> {
+    let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
     type VdfFrame = (Option<String>, Vec<(String, VdfValue)>);
     let tokens = lex_vdf(input)?;
     let mut stack: Vec<VdfFrame> = vec![(None, Vec::new())];
@@ -398,40 +406,105 @@ pub fn resolve_game_dir_from_steam_root(steam_root: &Path) -> Option<PathBuf> {
     None
 }
 
-fn is_cloud_disabled_in_localconfig(user_dir: &Path) -> bool {
+fn is_cloud_disabled_in_localconfig(user_dir: &Path) -> Result<bool, LauncherError> {
     let localconfig_path = user_dir.join("config").join("localconfig.vdf");
-    let Ok(raw) = std::fs::read_to_string(localconfig_path) else {
-        return false;
+    let raw = match std::fs::read_to_string(localconfig_path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Ok(false),
     };
-    let Ok(parsed) = parse_vdf(&raw) else {
-        return false;
-    };
+    let parsed = parse_vdf(&raw)?;
     let Some(store) = find_vdf_table_ci(&parsed, "UserLocalConfigStore") else {
-        return false;
+        return Ok(false);
     };
     let Some(software) = find_vdf_table_ci(store, "Software") else {
-        return false;
+        return Ok(false);
     };
     let Some(valve) = find_vdf_table_ci(software, "Valve") else {
-        return false;
+        return Ok(false);
     };
     let Some(steam) = find_vdf_table_ci(valve, "Steam") else {
-        return false;
+        return Ok(false);
     };
     let Some(apps) = find_vdf_table_ci(steam, "apps") else {
-        return false;
+        return Ok(false);
     };
     let Some(app_table) = find_vdf_table_ci(apps, WRC4_APP_ID) else {
-        return false;
+        return Ok(false);
     };
-    find_vdf_str_ci(app_table, "cloud") == Some("0")
-        || find_vdf_str_ci(app_table, "CloudEnabled") == Some("0")
+    Ok(find_vdf_str_ci(app_table, "cloud") == Some("0")
+        || find_vdf_str_ci(app_table, "CloudEnabled") == Some("0"))
 }
 
-pub fn detect_steam_cloud_in_userdata(steam_root: &Path) -> bool {
+fn check_user_dir_steam_cloud(user_dir: &Path) -> Result<bool, LauncherError> {
+    if !user_dir.is_dir() {
+        return Ok(false);
+    }
+    let remotecache_path = user_dir.join(WRC4_APP_ID).join("remotecache.vdf");
+    let raw = match std::fs::read_to_string(remotecache_path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Ok(false),
+    };
+    let parsed = parse_vdf(&raw)?;
+    let Some(app_table) = find_vdf_table_ci(&parsed, WRC4_APP_ID) else {
+        return Ok(false);
+    };
+    let has_file_entry = app_table
+        .iter()
+        .any(|(_, v)| matches!(v, VdfValue::Table(_)));
+    if !has_file_entry {
+        return Ok(false);
+    }
+    if is_cloud_disabled_in_localconfig(user_dir)? {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+fn resolve_most_recent_login_user_id(steam_root: &Path) -> Result<Option<u32>, LauncherError> {
+    let loginusers_path = steam_root.join("config").join("loginusers.vdf");
+    let raw = match std::fs::read_to_string(loginusers_path) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Ok(None),
+    };
+    let parsed = parse_vdf(&raw)?;
+    let Some(users) = find_vdf_table_ci(&parsed, "users") else {
+        return Ok(None);
+    };
+    for (steam_id_str, val) in users {
+        if let VdfValue::Table(fields) = val
+            && find_vdf_str_ci(fields, "MostRecent") == Some("1")
+            && let Ok(steam_id_64) = steam_id_str.trim().parse::<u64>()
+            && let Some(delta) = steam_id_64.checked_sub(STEAM_ID64_BASE)
+            && let Ok(id3) = u32::try_from(delta)
+            && id3 > 0
+        {
+            return Ok(Some(id3));
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn detect_steam_cloud_in_userdata_checked(
+    steam_root: &Path,
+    active_user: Option<u32>,
+) -> Result<bool, LauncherError> {
     let userdata_dir = steam_root.join("userdata");
+    if let Some(uid) = active_user.filter(|&u| u > 0) {
+        return check_user_dir_steam_cloud(&userdata_dir.join(uid.to_string()));
+    }
+
+    if let Some(recent_uid) = resolve_most_recent_login_user_id(steam_root)? {
+        let user_dir = userdata_dir.join(recent_uid.to_string());
+        if user_dir.is_dir() {
+            return check_user_dir_steam_cloud(&user_dir);
+        }
+    }
+
     let Ok(entries) = std::fs::read_dir(userdata_dir) else {
-        return false;
+        return Ok(false);
     };
 
     for entry in entries.flatten() {
@@ -440,41 +513,30 @@ pub fn detect_steam_cloud_in_userdata(steam_root: &Path) -> bool {
         if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        let user_dir = entry.path();
-        if !user_dir.is_dir() {
-            continue;
+        if check_user_dir_steam_cloud(&entry.path())? {
+            return Ok(true);
         }
-
-        let remotecache_path = user_dir.join(WRC4_APP_ID).join("remotecache.vdf");
-        let Ok(raw) = std::fs::read_to_string(remotecache_path) else {
-            continue;
-        };
-        let Ok(parsed) = parse_vdf(&raw) else {
-            continue;
-        };
-        let Some(app_table) = find_vdf_table_ci(&parsed, WRC4_APP_ID) else {
-            continue;
-        };
-        let has_file_entry = app_table
-            .iter()
-            .any(|(_, v)| matches!(v, VdfValue::Table(_)));
-        if !has_file_entry {
-            continue;
-        }
-        if is_cloud_disabled_in_localconfig(&user_dir) {
-            continue;
-        }
-        return true;
     }
 
-    false
+    Ok(false)
 }
 
-pub fn steam_cloud_warning_for_root(steam_root: Option<&Path>) -> Option<String> {
-    if steam_root.is_some_and(detect_steam_cloud_in_userdata) {
-        Some(STEAM_CLOUD_WARNING.to_string())
-    } else {
-        None
+pub fn detect_steam_cloud_in_userdata(steam_root: &Path, active_user: Option<u32>) -> bool {
+    detect_steam_cloud_in_userdata_checked(steam_root, active_user).unwrap_or(false)
+}
+
+pub fn steam_cloud_warning_for_root(
+    steam_root: Option<&Path>,
+    active_user: Option<u32>,
+) -> Option<String> {
+    let root = steam_root?;
+    match detect_steam_cloud_in_userdata_checked(root, active_user) {
+        Ok(true) => Some(STEAM_CLOUD_WARNING.to_string()),
+        Ok(false) => None,
+        Err(err) => {
+            eprintln!("Warning: failed to verify Steam Cloud status: {err}");
+            Some(STEAM_CLOUD_PARSE_WARNING.to_string())
+        }
     }
 }
 
@@ -511,15 +573,9 @@ pub fn detect_environment_with(
     } else {
         false
     };
-    let steam_cloud_active = probe
-        .steam_root
-        .as_deref()
-        .is_some_and(detect_steam_cloud_in_userdata);
-    let steam_cloud_warning = if steam_cloud_active {
-        Some(STEAM_CLOUD_WARNING.to_string())
-    } else {
-        None
-    };
+    let steam_cloud_warning =
+        steam_cloud_warning_for_root(probe.steam_root.as_deref(), probe.active_user);
+    let steam_cloud_active = steam_cloud_warning.as_deref() == Some(STEAM_CLOUD_WARNING);
 
     Ok(EnvironmentStatus {
         game_dir,
@@ -626,6 +682,14 @@ fn reg_get_dword(hkey: HKEY, subkey: &str, value_name: &str) -> Option<u32> {
     } else {
         None
     }
+}
+
+pub fn read_active_steam_user_from_registry() -> Option<u32> {
+    reg_get_dword(
+        HKEY_CURRENT_USER,
+        r"Software\Valve\Steam\ActiveProcess",
+        "ActiveUser",
+    )
 }
 
 pub fn read_steam_root_from_registry() -> Option<PathBuf> {
@@ -874,6 +938,7 @@ mod tests {
 
         let probe = EnvironmentProbe {
             steam_root: Some(steam_root),
+            active_user: None,
             config_path: root
                 .join("AppData")
                 .join("Milestone")
@@ -907,6 +972,7 @@ mod tests {
         let root = unique_temp_dir("not_found");
         let probe = EnvironmentProbe {
             steam_root: None,
+            active_user: None,
             config_path: root.join("Config.ini"),
             settings_path: root.join("settings.json"),
             steam_running: false,
@@ -928,6 +994,7 @@ mod tests {
 
         let probe = EnvironmentProbe {
             steam_root: None,
+            active_user: None,
             config_path: root.join("Config.ini"),
             settings_path: root.join("settings.json"),
             steam_running: false,
@@ -963,6 +1030,7 @@ mod tests {
 
         let probe = EnvironmentProbe {
             steam_root: None,
+            active_user: None,
             config_path: root.join("Config.ini"),
             settings_path: root.join("settings.json"),
             steam_running: false,
@@ -1001,7 +1069,7 @@ mod tests {
             "\"256330\"\n{\n    \"ChangeNumber\" \"0\"\n}\n",
         )
         .expect("write acc1 remotecache");
-        assert!(!detect_steam_cloud_in_userdata(&steam_root));
+        assert!(!detect_steam_cloud_in_userdata(&steam_root, None));
 
         // Account 2: remotecache.vdf has a file entry, but localconfig.vdf has "cloud" "0" -> suppressed
         let acc2_game = steam_root.join("userdata").join("222222").join("256330");
@@ -1018,7 +1086,7 @@ mod tests {
             "\"UserLocalConfigStore\"\n{\n    \"Software\"\n    {\n        \"Valve\"\n        {\n            \"Steam\"\n            {\n                \"apps\"\n                {\n                    \"256330\"\n                    {\n                        \"cloud\" \"0\"\n                    }\n                }\n            }\n        }\n    }\n}\n",
         )
         .expect("write acc2 localconfig");
-        assert!(!detect_steam_cloud_in_userdata(&steam_root));
+        assert!(!detect_steam_cloud_in_userdata(&steam_root, None));
 
         // Enable cloud on Account 2 -> true
         std::fs::write(
@@ -1026,7 +1094,7 @@ mod tests {
             "\"UserLocalConfigStore\"\n{\n    \"Software\"\n    {\n        \"Valve\"\n        {\n            \"Steam\"\n            {\n                \"apps\"\n                {\n                    \"256330\"\n                    {\n                        \"cloud\" \"1\"\n                    }\n                }\n            }\n        }\n    }\n}\n",
         )
         .expect("enable acc2 cloud");
-        assert!(detect_steam_cloud_in_userdata(&steam_root));
+        assert!(detect_steam_cloud_in_userdata(&steam_root, None));
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1137,6 +1205,7 @@ mod tests {
 
         let probe = EnvironmentProbe {
             steam_root: Some(steam_root),
+            active_user: None,
             config_path: config_path.clone(),
             settings_path: settings_path.clone(),
             steam_running: false,
@@ -1196,7 +1265,7 @@ mod tests {
         )
         .expect("write acc_ce localconfig");
 
-        assert!(!detect_steam_cloud_in_userdata(&steam_root));
+        assert!(!detect_steam_cloud_in_userdata(&steam_root, None));
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1235,6 +1304,7 @@ mod tests {
 
         let probe = EnvironmentProbe {
             steam_root: None,
+            active_user: None,
             config_path: root.join("Config.ini"),
             settings_path: settings_path.clone(),
             steam_running: false,
@@ -1244,6 +1314,53 @@ mod tests {
             .expect("recovers corrupt settings and sets manual dir");
         assert_eq!(status.game_dir_source, GameDirSource::Manual);
         assert!(root.join("settings.json.corrupt").is_file());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_vdf_strips_utf8_bom_and_scopes_steam_cloud_by_active_user_and_loginusers() {
+        let bom_vdf = "\u{FEFF}\"AppState\"\n{\n    \"installdir\" \"WRC 4\"\n}\n";
+        let parsed = parse_vdf(bom_vdf).expect("BOM VDF should parse");
+        let app_state = find_vdf_table_ci(&parsed, "AppState").expect("AppState");
+        assert_eq!(find_vdf_str_ci(app_state, "installdir"), Some("WRC 4"));
+
+        let root = unique_temp_dir("cloud_scope");
+        let steam_root = root.join("Steam");
+        // User 111 has cloud active; User 222 has no remotecache.
+        let user1_app = steam_root.join("userdata").join("111").join("256330");
+        let user2_dir = steam_root.join("userdata").join("222");
+        std::fs::create_dir_all(&user1_app).expect("mkdir u1");
+        std::fs::create_dir_all(&user2_dir).expect("mkdir u2");
+        std::fs::write(
+            user1_app.join("remotecache.vdf"),
+            "\"256330\"\n{\n    \"Config.ini\"\n    {\n        \"size\" \"247\"\n    }\n}\n",
+        )
+        .expect("write remotecache");
+
+        // ActiveUser = 222 scopes only to 222 -> false.
+        assert!(!detect_steam_cloud_in_userdata(&steam_root, Some(222)));
+        // ActiveUser = 111 scopes to 111 -> true.
+        assert!(detect_steam_cloud_in_userdata(&steam_root, Some(111)));
+
+        // ActiveUser = None/0 falls back to loginusers.vdf MostRecent == "1" (76561197960265728 + 222 = 76561197960265950).
+        std::fs::create_dir_all(steam_root.join("config")).expect("mkdir config");
+        std::fs::write(
+            steam_root.join("config").join("loginusers.vdf"),
+            "\"users\"\n{\n    \"76561197960265950\"\n    {\n        \"MostRecent\" \"1\"\n    }\n}\n",
+        )
+        .expect("write loginusers");
+        assert!(!detect_steam_cloud_in_userdata(&steam_root, Some(0)));
+
+        // Malformed VDF surfaces verification-failure warning instead of silent false.
+        std::fs::write(
+            steam_root.join("config").join("loginusers.vdf"),
+            "\"users\" { \"unclosed\"",
+        )
+        .expect("write malformed loginusers");
+        let warning = steam_cloud_warning_for_root(Some(&steam_root), None)
+            .expect("malformed VDF must surface warning");
+        assert!(warning.contains("malformed Steam VDF"), "got: {warning}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

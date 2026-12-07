@@ -17,7 +17,9 @@ use windows::Win32::System::Threading::{
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::AppState;
-use crate::dto::{AffinityMode, CpuTopology, DefaultAffinityMode, LaunchResult};
+use crate::dto::{
+    ActiveWrapper, AffinityMode, CpuTopology, DefaultAffinityMode, DxvkHudPreset, LaunchResult,
+};
 use crate::error::{ErrorCode, LauncherError};
 use crate::game_detect::WRC4_APP_ID;
 use crate::settings;
@@ -323,12 +325,25 @@ fn encode_wide_ascii_upper(os: &OsStr) -> Vec<u16> {
         .collect()
 }
 
+#[cfg(test)]
 pub(crate) fn build_steam_env_block<I>(parent_env: I) -> Vec<u16>
+where
+    I: IntoIterator<Item = (OsString, OsString)>,
+{
+    build_steam_env_block_with_extra(parent_env, &[]).expect("static steam env")
+}
+
+pub(crate) fn build_steam_env_block_with_extra<I>(
+    parent_env: I,
+    extra: &[(&str, &str)],
+) -> Result<Vec<u16>, LauncherError>
 where
     I: IntoIterator<Item = (OsString, OsString)>,
 {
     let steam_app_upper: Vec<u16> = "STEAMAPPID".encode_utf16().collect();
     let steam_game_upper: Vec<u16> = "STEAMGAMEID".encode_utf16().collect();
+    let dxvk_hud_upper: Vec<u16> = "DXVK_HUD".encode_utf16().collect();
+    let dxvk_filter_prefix_upper: Vec<u16> = "DXVK_FILTER_DEVICE_".encode_utf16().collect();
     let mut entries: Vec<(Vec<u16>, OsString, OsString)> = Vec::new();
 
     for (key, val) in parent_env {
@@ -336,7 +351,11 @@ where
             continue;
         }
         let key_upper = encode_wide_ascii_upper(&key);
-        if key_upper == steam_app_upper || key_upper == steam_game_upper {
+        if key_upper == steam_app_upper
+            || key_upper == steam_game_upper
+            || key_upper == dxvk_hud_upper
+            || key_upper.starts_with(&dxvk_filter_prefix_upper)
+        {
             continue;
         }
         if let Some(existing) = entries.iter_mut().find(|(u, _, _)| *u == key_upper) {
@@ -346,16 +365,30 @@ where
         }
     }
 
-    entries.push((
-        steam_app_upper,
-        OsString::from("SteamAppId"),
-        OsString::from(WRC4_APP_ID),
-    ));
-    entries.push((
-        steam_game_upper,
-        OsString::from("SteamGameId"),
-        OsString::from(WRC4_APP_ID),
-    ));
+    let mut all_overrides: Vec<(&str, &str)> =
+        vec![("SteamAppId", WRC4_APP_ID), ("SteamGameId", WRC4_APP_ID)];
+    all_overrides.extend_from_slice(extra);
+
+    for (k, v) in all_overrides {
+        if k.is_empty()
+            || k.chars().any(|c| c == '\0' || c.is_control())
+            || v.chars().any(|c| c == '\0' || c.is_control())
+        {
+            return Err(LauncherError::new(
+                ErrorCode::ConfigWriteFailed,
+                "Environment override contains NUL or control characters",
+            ));
+        }
+        let k_os = OsString::from(k);
+        let v_os = OsString::from(v);
+        let k_upper = encode_wide_ascii_upper(&k_os);
+        if let Some(existing) = entries.iter_mut().find(|(u, _, _)| *u == k_upper) {
+            existing.1 = k_os;
+            existing.2 = v_os;
+        } else {
+            entries.push((k_upper, k_os, v_os));
+        }
+    }
 
     entries.sort_by(|(a, _, _), (b, _, _)| a.cmp(b));
 
@@ -370,7 +403,7 @@ where
     if block.len() == 1 {
         block.push(0);
     }
-    block
+    Ok(block)
 }
 
 pub(crate) fn build_quoted_command_line(exe_path: &Path) -> Result<Vec<u16>, LauncherError> {
@@ -439,6 +472,29 @@ pub(crate) fn launch_wrc4_with(
     affinity_mode: AffinityMode,
     settings_path: &Path,
 ) -> Result<LaunchResult, LauncherError> {
+    launch_wrc4_with_ops(
+        state,
+        affinity_mode,
+        settings_path,
+        crate::win32_raii::is_wrc4_process_running,
+        crate::game_detect::verify_steam_session_ready,
+        crate::graphics::vulkan::probe_vulkan_live,
+    )
+}
+
+pub(crate) fn launch_wrc4_with_ops<R, S, V>(
+    state: &AppState,
+    affinity_mode: AffinityMode,
+    settings_path: &Path,
+    is_game_running: R,
+    verify_steam_ready: S,
+    probe_vulkan: V,
+) -> Result<LaunchResult, LauncherError>
+where
+    R: FnOnce() -> Result<bool, LauncherError>,
+    S: FnOnce() -> Result<(), LauncherError>,
+    V: FnOnce() -> crate::graphics::vulkan::VulkanProbeResult,
+{
     let game_dir = crate::require_pinned_game_dir(state)?;
     let exe_path = game_dir.join("WRC4.exe");
     if !exe_path.is_file() {
@@ -449,7 +505,59 @@ pub(crate) fn launch_wrc4_with(
         .with_detail(exe_path.display().to_string()));
     }
 
-    crate::game_detect::verify_steam_session_ready()?;
+    if is_game_running()? {
+        return Err(LauncherError::new(
+            ErrorCode::GameRunning,
+            "WRC4.exe is already running",
+        ));
+    }
+
+    verify_steam_ready()?;
+
+    let loaded_settings = settings::load_from_path(settings_path)?;
+    let mut dxvk_overrides: Vec<(&'static str, String)> = Vec::new();
+    if matches!(
+        crate::graphics::detect_active_wrapper(&game_dir).0,
+        ActiveWrapper::Dxvk { .. }
+    ) {
+        match loaded_settings.dxvk_hud {
+            DxvkHudPreset::Off => {}
+            DxvkHudPreset::FpsGpu => {
+                dxvk_overrides.push(("DXVK_HUD", "devinfo,fps".to_string()));
+            }
+            DxvkHudPreset::Full => {
+                dxvk_overrides.push(("DXVK_HUD", "full".to_string()));
+            }
+        }
+        if let Some(selected) = &loaded_settings.selected_gpu {
+            let probe = probe_vulkan();
+            let matched = probe.gpus.iter().find(|gpu| {
+                if let Some(sel_uuid) = &selected.device_uuid {
+                    gpu.device_uuid
+                        .as_deref()
+                        .is_some_and(|u| u.eq_ignore_ascii_case(sel_uuid))
+                } else {
+                    gpu.device_name == selected.device_name
+                }
+            });
+            let Some(gpu) = matched else {
+                return Err(LauncherError::new(
+                    ErrorCode::VulkanUnavailable,
+                    "Preferred GPU is no longer detected. Switch Preferred GPU back to Auto (or re-select a detected GPU) in Tab 03.",
+                ));
+            };
+            if let Some(uuid) = &gpu.device_uuid {
+                dxvk_overrides.push(("DXVK_FILTER_DEVICE_UUID", uuid.clone()));
+            } else if !gpu.name_ambiguous {
+                dxvk_overrides.push(("DXVK_FILTER_DEVICE_NAME", gpu.device_name.clone()));
+            } else {
+                return Err(LauncherError::new(
+                    ErrorCode::VulkanUnavailable,
+                    "Preferred GPU name is ambiguous on this pre-1.1 Vulkan driver. Switch Preferred GPU back to Auto (or re-select a detected GPU) in Tab 03.",
+                ));
+            }
+        }
+    }
 
     let (topology, p_core_mask, p_core_cpu_set_ids) = query_cpu_topology_details()?;
     let effective_mode =
@@ -464,7 +572,11 @@ pub(crate) fn launch_wrc4_with(
     let app_w = to_wide_null(exe_path.as_os_str())?;
     let mut cmd_w = build_quoted_command_line(&exe_path)?;
     let cwd_w = to_wide_null(game_dir.as_os_str())?;
-    let env_block = build_steam_env_block(std::env::vars_os());
+    let extra_refs: Vec<(&str, &str)> = dxvk_overrides
+        .iter()
+        .map(|(k, v)| (*k, v.as_str()))
+        .collect();
+    let env_block = build_steam_env_block_with_extra(std::env::vars_os(), &extra_refs)?;
 
     let si = STARTUPINFOW {
         cb: std::mem::size_of::<STARTUPINFOW>() as u32,
@@ -960,6 +1072,135 @@ mod tests {
         let err = sync_preferred_affinity_mode(&settings_path, AffinityMode::SoftPCores)
             .expect_err("corrupt settings must fail");
         assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn build_steam_env_block_strips_dxvk_vars_and_injects_validated_overrides() {
+        let parent = vec![
+            (OsString::from("dxvk_hud"), OsString::from("full")),
+            (
+                OsString::from("DXVK_FILTER_DEVICE_NAME"),
+                OsString::from("OldGPU"),
+            ),
+            (
+                OsString::from("dxvk_filter_device_uuid"),
+                OsString::from("deadbeef"),
+            ),
+            (OsString::from("KEEP"), OsString::from("1")),
+        ];
+        let block = build_steam_env_block_with_extra(parent, &[("DXVK_HUD", "devinfo,fps")])
+            .expect("valid extra");
+        let text = String::from_utf16_lossy(&block[..block.len() - 2]);
+        let entries: Vec<&str> = text.split('\0').collect();
+        assert!(!entries.iter().any(|e| e.contains("OldGPU")));
+        assert!(!entries.iter().any(|e| e.contains("deadbeef")));
+        assert!(entries.contains(&"DXVK_HUD=devinfo,fps"));
+        assert!(entries.contains(&"KEEP=1"));
+
+        let err = build_steam_env_block_with_extra(
+            Vec::<(OsString, OsString)>::new(),
+            &[("DXVK_FILTER_DEVICE_NAME", "Bad\nName")],
+        )
+        .expect_err("control char in injected env must fail");
+        assert_eq!(err.code, ErrorCode::ConfigWriteFailed);
+    }
+
+    #[test]
+    fn launch_wrc4_with_ops_checks_exe_before_process_and_rejects_stale_or_ambiguous_gpu() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let temp_dir =
+            std::env::temp_dir().join(format!("wrc4_launch_ops_{}_{nanos}", std::process::id()));
+        let game_dir = temp_dir.join("game");
+        std::fs::create_dir_all(&game_dir).expect("mkdir");
+        let settings_path = temp_dir.join("settings.json");
+
+        let state = AppState::new();
+        state.set_game_dir(game_dir.clone()).expect("pin");
+
+        // Missing WRC4.exe must fail GameNotFound BEFORE is_game_running is invoked.
+        let mut proc_checked = false;
+        let missing_exe = launch_wrc4_with_ops(
+            &state,
+            AffinityMode::Default,
+            &settings_path,
+            || {
+                proc_checked = true;
+                Ok(true)
+            },
+            || Ok(()),
+            || unreachable!("vulkan probe should not run"),
+        )
+        .expect_err("missing exe must fail");
+        assert_eq!(missing_exe.code, ErrorCode::GameNotFound);
+        assert!(!proc_checked);
+
+        std::fs::write(game_dir.join("WRC4.exe"), b"MZ").expect("write exe");
+
+        // Running process returns GameRunning.
+        let running_err = launch_wrc4_with_ops(
+            &state,
+            AffinityMode::Default,
+            &settings_path,
+            || Ok(true),
+            || Ok(()),
+            || unreachable!("vulkan probe should not run"),
+        )
+        .expect_err("running game must fail");
+        assert_eq!(running_err.code, ErrorCode::GameRunning);
+
+        // Install fake DXVK manifest + d3d9.dll and set stale selected_gpu.
+        let dll_bytes = b"MZ_FAKE_DXVK";
+        std::fs::write(game_dir.join("d3d9.dll"), dll_bytes).expect("write d3d9");
+        let sha = crate::graphics::download::compute_sha256_hex(dll_bytes);
+        let manifest = crate::graphics::WrapperManifest {
+            schema_version: crate::graphics::WRAPPER_MANIFEST_SCHEMA_VERSION,
+            wrapper_kind: crate::graphics::WrapperKind::Dxvk,
+            dxvk_version: Some(crate::dto::DxvkVersionId::V2_7_1),
+            d3d9_sha256: sha,
+            has_dxvk_conf: false,
+            has_dgvoodoo_conf: false,
+        };
+        std::fs::create_dir_all(game_dir.join("_wrc4_launcher")).expect("mkdir meta");
+        std::fs::write(
+            game_dir
+                .join("_wrc4_launcher")
+                .join("wrapper_manifest.json"),
+            serde_json::to_string(&manifest).expect("json"),
+        )
+        .expect("write manifest");
+
+        let prefs = settings::LauncherSettings {
+            selected_gpu: Some(crate::dto::SelectedGpu {
+                device_name: "Missing GPU".to_string(),
+                device_uuid: None,
+            }),
+            ..Default::default()
+        };
+        settings::save_to_path(&settings_path, &prefs).expect("save prefs");
+
+        let stale_err = launch_wrc4_with_ops(
+            &state,
+            AffinityMode::Default,
+            &settings_path,
+            || Ok(false),
+            || Ok(()),
+            || crate::graphics::vulkan::VulkanProbeResult {
+                status: crate::dto::VulkanStatus::Available,
+                api_version: Some("1.3.280".to_string()),
+                gpu_name: Some("Other GPU".to_string()),
+                recommended_dxvk: Some(crate::dto::DxvkVersionId::V2_7_1),
+                gpus: vec![],
+            },
+        )
+        .expect_err("stale GPU must fail VulkanUnavailable");
+        assert_eq!(stale_err.code, ErrorCode::VulkanUnavailable);
+        assert!(stale_err.message.contains("Auto"));
+        assert!(stale_err.message.contains("Tab 03"));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

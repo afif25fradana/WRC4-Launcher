@@ -19,12 +19,12 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
 use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
 use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
-use windows::core::{BSTR, HRESULT, PCWSTR, init_sta, w};
+use windows::core::{BSTR, HRESULT, PCWSTR, w};
 
 use crate::AppState;
 use crate::dto::{FirewallState, FirewallStatus};
 use crate::error::{ErrorCode, LauncherError};
-use crate::win32_raii::{OwnedHandle, TempFileGuard, to_wide_null};
+use crate::win32_raii::{OwnedHandle, TempFileGuard, run_on_sta_thread, to_wide_null};
 
 pub const FIREWALL_RULE_NAME: &str = "WRC4-Launcher Outbound Block (WRC4.exe)";
 
@@ -129,28 +129,6 @@ pub(crate) fn validate_netsh_add_exit_code(code: u32) -> Result<(), LauncherErro
         )
         .with_detail(format!("exit code {code}")))
     }
-}
-
-fn run_on_sta_thread<T, F>(f: F) -> Result<T, LauncherError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, LauncherError> + Send + 'static,
-{
-    let handle = std::thread::spawn(move || {
-        let _sta = init_sta().map_err(|err| {
-            LauncherError::new(ErrorCode::Win32ApiError, "Failed to initialize COM STA")
-                .with_detail(err.to_string())
-        })?;
-        // Scope all COM objects/BSTRs inside `f()` so they drop before `_sta`.
-        f()
-    });
-
-    handle.join().map_err(|_| {
-        LauncherError::new(
-            ErrorCode::Win32ApiError,
-            "Firewall COM worker thread panicked",
-        )
-    })?
 }
 
 #[tauri::command]

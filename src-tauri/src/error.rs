@@ -24,6 +24,7 @@ pub enum ErrorCode {
     StagingIoFailed,
     GameRunning,
     Win32ApiError,
+    NotFound,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,6 +118,7 @@ mod tests {
             (ErrorCode::StagingIoFailed, "STAGING_IO_FAILED"),
             (ErrorCode::GameRunning, "GAME_RUNNING"),
             (ErrorCode::Win32ApiError, "WIN32_API_ERROR"),
+            (ErrorCode::NotFound, "NOT_FOUND"),
         ];
 
         for (code, expected) in cases {

@@ -402,8 +402,50 @@ pub fn create_or_refresh_baseline_backup(
     overwrite: bool,
 ) -> Result<bool, LauncherError> {
     let bak_path = backup_path_for(config_path);
-    if bak_path.exists() && !overwrite {
+    create_or_refresh_baseline_backup_at(config_path, &bak_path, None, overwrite)
+}
+
+pub fn create_or_refresh_baseline_backup_at(
+    config_path: &Path,
+    backup_path: &Path,
+    legacy_backup_path: Option<&Path>,
+    overwrite: bool,
+) -> Result<bool, LauncherError> {
+    if backup_path.is_file() && !overwrite {
         return Ok(false);
+    }
+
+    let parent = backup_path.parent().ok_or_else(|| {
+        LauncherError::new(
+            ErrorCode::ConfigWriteFailed,
+            "Backup path has no parent directory",
+        )
+    })?;
+    std::fs::create_dir_all(parent).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::ConfigWriteFailed,
+            "Failed to create backup directory",
+        )
+        .with_detail(err.to_string())
+    })?;
+
+    if !overwrite
+        && !backup_path.is_file()
+        && let Some(legacy_path) = legacy_backup_path.filter(|p| p.is_file())
+    {
+        let legacy_bytes = std::fs::read(legacy_path).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::ConfigWriteFailed,
+                "Failed to read legacy Config.ini.bak",
+            )
+            .with_detail(err.to_string())
+        })?;
+        crate::win32_raii::write_bytes_atomic(
+            backup_path,
+            &legacy_bytes,
+            ErrorCode::ConfigWriteFailed,
+        )?;
+        return Ok(true);
     }
 
     let pre_edit_bytes = match std::fs::read(config_path) {
@@ -423,15 +465,15 @@ pub fn create_or_refresh_baseline_backup(
         }
     };
 
-    let tmp_path = next_temp_path(&bak_path)?;
+    let tmp_path = next_temp_path(backup_path)?;
     let mut tmp_guard = write_temp_synced(&tmp_path, &pre_edit_bytes)?;
 
-    if bak_path.exists() {
-        let _ro_guard = FileReadOnlyGuard::clear_if_readonly(&bak_path)?;
-        replace_file_atomic(&bak_path, tmp_guard.path())?;
+    if backup_path.is_file() {
+        let _ro_guard = FileReadOnlyGuard::clear_if_readonly(backup_path)?;
+        replace_file_atomic(backup_path, tmp_guard.path())?;
         tmp_guard.disarm();
     } else {
-        std::fs::rename(tmp_guard.path(), &bak_path).map_err(|err| {
+        std::fs::rename(tmp_guard.path(), backup_path).map_err(|err| {
             LauncherError::new(
                 ErrorCode::ConfigWriteFailed,
                 "Failed to create baseline Config.ini.bak",
@@ -450,8 +492,29 @@ pub fn write_config_ini_at(
     is_read_only: bool,
     steam_cloud_warning: Option<String>,
 ) -> Result<ConfigSaveResult, LauncherError> {
-    write_config_ini_with_replacer(
+    let bak_path = backup_path_for(config_path);
+    write_config_ini_at_with_backup(
         config_path,
+        &bak_path,
+        None,
+        config,
+        is_read_only,
+        steam_cloud_warning,
+    )
+}
+
+pub fn write_config_ini_at_with_backup(
+    config_path: &Path,
+    backup_path: &Path,
+    legacy_backup_path: Option<&Path>,
+    config: &Wrc4Config,
+    is_read_only: bool,
+    steam_cloud_warning: Option<String>,
+) -> Result<ConfigSaveResult, LauncherError> {
+    write_config_ini_with_replacer_and_backup(
+        config_path,
+        backup_path,
+        legacy_backup_path,
         config,
         is_read_only,
         steam_cloud_warning,
@@ -459,8 +522,33 @@ pub fn write_config_ini_at(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn write_config_ini_with_replacer<F>(
     config_path: &Path,
+    config: &Wrc4Config,
+    is_read_only: bool,
+    steam_cloud_warning: Option<String>,
+    replace_fn: F,
+) -> Result<ConfigSaveResult, LauncherError>
+where
+    F: FnOnce(&Path, &Path) -> Result<(), LauncherError>,
+{
+    let bak_path = backup_path_for(config_path);
+    write_config_ini_with_replacer_and_backup(
+        config_path,
+        &bak_path,
+        None,
+        config,
+        is_read_only,
+        steam_cloud_warning,
+        replace_fn,
+    )
+}
+
+fn write_config_ini_with_replacer_and_backup<F>(
+    config_path: &Path,
+    backup_path: &Path,
+    legacy_backup_path: Option<&Path>,
     config: &Wrc4Config,
     is_read_only: bool,
     steam_cloud_warning: Option<String>,
@@ -501,7 +589,7 @@ where
 
     let out_bytes = serialize_config_ini(&parsed, config)?;
     let baseline_backup_created = if existed {
-        create_or_refresh_baseline_backup(config_path, false)?
+        create_or_refresh_baseline_backup_at(config_path, backup_path, legacy_backup_path, false)?
     } else {
         false
     };
@@ -898,6 +986,43 @@ mod tests {
                 .code,
             ErrorCode::ConfigWriteFailed
         );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn injected_backup_path_creates_parent_and_migrates_legacy_backup() {
+        let root = unique_temp_dir("injected_backup");
+        let config_path = root.join("Milestone").join("WRC4").join("Config.ini");
+        std::fs::create_dir_all(config_path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&config_path, VANILLA_247_BYTES).expect("write config");
+
+        let legacy_bak = root.join("Milestone").join("WRC4").join("Config.ini.bak");
+        std::fs::write(&legacy_bak, b"LEGACY_BACKUP_BYTES").expect("write legacy bak");
+
+        let new_bak = root
+            .join("WRC4-Launcher")
+            .join("backups")
+            .join("Config.ini.bak");
+
+        let (_, mut cfg) = parse_config_ini(VANILLA_247_BYTES).expect("parse");
+        cfg.width = 1920;
+        let res = write_config_ini_at_with_backup(
+            &config_path,
+            &new_bak,
+            Some(&legacy_bak),
+            &cfg,
+            false,
+            None,
+        )
+        .expect("write with legacy backup migration");
+
+        assert!(res.baseline_backup_created);
+        assert_eq!(
+            std::fs::read(&new_bak).expect("read migrated backup"),
+            b"LEGACY_BACKUP_BYTES"
+        );
+        assert_eq!(read_config_ini_at(&config_path).expect("read").width, 1920);
 
         let _ = std::fs::remove_dir_all(&root);
     }
