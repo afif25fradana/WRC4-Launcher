@@ -1,3 +1,4 @@
+pub mod asi;
 pub mod config_ini;
 pub mod dto;
 pub mod error;
@@ -477,6 +478,10 @@ pub fn run() {
             staging::get_staging_status,
             staging::stage_mod_file,
             staging::restore_vanilla_file,
+            asi::get_asi_status,
+            asi::deploy_asi_proxy,
+            asi::set_skip_stock_dialog,
+            asi::remove_asi_proxy,
         ])
         .run(tauri::generate_context!())
     {

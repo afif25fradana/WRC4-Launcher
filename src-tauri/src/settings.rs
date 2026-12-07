@@ -23,6 +23,8 @@ pub struct LauncherSettings {
     pub selected_gpu: Option<SelectedGpu>,
     #[serde(default)]
     pub dxvk_hud: DxvkHudPreset,
+    #[serde(default)]
+    pub skip_stock_dialog: bool,
 }
 
 impl Default for LauncherSettings {
@@ -34,6 +36,7 @@ impl Default for LauncherSettings {
             last_dxvk_settings: DxvkSettings::default(),
             selected_gpu: None,
             dxvk_hud: DxvkHudPreset::Off,
+            skip_stock_dialog: false,
         }
     }
 }
@@ -195,7 +198,8 @@ mod tests {
                     "enableGraphicsPipelineLibrary": "Auto"
                 },
                 "selectedGpu": null,
-                "dxvkHud": "Off"
+                "dxvkHud": "Off",
+                "skipStockDialog": false
             })
         );
     }
@@ -244,6 +248,7 @@ mod tests {
             },
             selected_gpu: None,
             dxvk_hud: DxvkHudPreset::Off,
+            skip_stock_dialog: false,
         };
         save_to_path(&path, &first).expect("save first settings");
         let loaded = load_from_path(&path).expect("load first settings");
@@ -394,6 +399,16 @@ mod tests {
         assert!(loaded.last_dxvk_settings.dpi_aware);
         assert_eq!(loaded.selected_gpu, None);
         assert_eq!(loaded.dxvk_hud, crate::dto::DxvkHudPreset::Off);
+        assert!(!loaded.skip_stock_dialog);
+
+        let mut updated = loaded.clone();
+        updated.skip_stock_dialog = true;
+        let roundtrip_path = dir.join("roundtrip.json");
+        save_to_path(&roundtrip_path, &updated).expect("save roundtrip");
+        let reloaded = load_from_path(&roundtrip_path).expect("reload roundtrip");
+        assert!(reloaded.skip_stock_dialog);
+        let raw_json = std::fs::read_to_string(&roundtrip_path).expect("read roundtrip json");
+        assert!(raw_json.contains("\"skipStockDialog\": true"));
 
         let empty_obj = dir.join("empty.json");
         std::fs::write(&empty_obj, "{}").expect("write empty obj");

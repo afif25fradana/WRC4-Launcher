@@ -25,6 +25,8 @@ pub enum ErrorCode {
     GameRunning,
     Win32ApiError,
     NotFound,
+    AsiConflict,
+    AsiUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +121,8 @@ mod tests {
             (ErrorCode::GameRunning, "GAME_RUNNING"),
             (ErrorCode::Win32ApiError, "WIN32_API_ERROR"),
             (ErrorCode::NotFound, "NOT_FOUND"),
+            (ErrorCode::AsiConflict, "ASI_CONFLICT"),
+            (ErrorCode::AsiUnavailable, "ASI_UNAVAILABLE"),
         ];
 
         for (code, expected) in cases {

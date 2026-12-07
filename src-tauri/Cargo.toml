@@ -12,6 +12,9 @@ description.workspace = true
 name = "wrc4_launcher_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+embed-asi = []
+
 [lints]
 workspace = true
 

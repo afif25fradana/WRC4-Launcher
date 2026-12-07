@@ -187,12 +187,32 @@ pub struct CpuTopology {
     pub hard_cap_supported: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AsiInstallState {
+    NotInstalled,
+    InstalledManaged,
+    UnknownExternalVersionDll,
+    ManifestWithoutDll,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsiStatus {
+    pub state: AsiInstallState,
+    pub embedded_available: bool,
+    pub skip_stock_dialog: bool,
+    pub deployed_sha256: Option<String>,
+    pub backup_exists: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchResult {
     pub pid: u32,
     pub affinity_applied: AffinityMode,
     pub steam_app_id_injected: bool,
+    #[serde(default)]
+    pub dialog_skip_active: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,13 +482,33 @@ mod tests {
             pid: 4242,
             affinity_applied: AffinityMode::SoftPCores,
             steam_app_id_injected: true,
+            dialog_skip_active: true,
         };
         assert_eq!(
             serde_json::to_value(launch).expect("serialize LaunchResult"),
             json!({
                 "pid": 4242,
                 "affinityApplied": "SoftPCores",
-                "steamAppIdInjected": true
+                "steamAppIdInjected": true,
+                "dialogSkipActive": true
+            })
+        );
+
+        let asi_status = AsiStatus {
+            state: AsiInstallState::InstalledManaged,
+            embedded_available: true,
+            skip_stock_dialog: true,
+            deployed_sha256: Some("abc123".to_string()),
+            backup_exists: false,
+        };
+        assert_eq!(
+            serde_json::to_value(asi_status).expect("serialize AsiStatus"),
+            json!({
+                "state": "InstalledManaged",
+                "embeddedAvailable": true,
+                "skipStockDialog": true,
+                "deployedSha256": "abc123",
+                "backupExists": false
             })
         );
 

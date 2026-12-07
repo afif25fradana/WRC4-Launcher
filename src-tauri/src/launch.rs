@@ -333,6 +333,17 @@ where
     build_steam_env_block_with_extra(parent_env, &[]).expect("static steam env")
 }
 
+pub(crate) fn resolve_launch_env_overrides(
+    skip_stock_dialog: bool,
+    asi_active: bool,
+) -> Vec<(&'static str, &'static str)> {
+    if skip_stock_dialog && asi_active {
+        vec![("WRC4_LAUNCHER_SKIP_DIALOG", "1")]
+    } else {
+        Vec::new()
+    }
+}
+
 pub(crate) fn build_steam_env_block_with_extra<I>(
     parent_env: I,
     extra: &[(&str, &str)],
@@ -344,6 +355,7 @@ where
     let steam_game_upper: Vec<u16> = "STEAMGAMEID".encode_utf16().collect();
     let dxvk_hud_upper: Vec<u16> = "DXVK_HUD".encode_utf16().collect();
     let dxvk_filter_prefix_upper: Vec<u16> = "DXVK_FILTER_DEVICE_".encode_utf16().collect();
+    let skip_dialog_upper: Vec<u16> = "WRC4_LAUNCHER_SKIP_DIALOG".encode_utf16().collect();
     let mut entries: Vec<(Vec<u16>, OsString, OsString)> = Vec::new();
 
     for (key, val) in parent_env {
@@ -355,6 +367,7 @@ where
             || key_upper == steam_game_upper
             || key_upper == dxvk_hud_upper
             || key_upper.starts_with(&dxvk_filter_prefix_upper)
+            || key_upper == skip_dialog_upper
         {
             continue;
         }
@@ -569,13 +582,19 @@ where
         ));
     }
 
+    let asi_active = crate::asi::is_managed_asi_active(&game_dir);
+    let skip_overrides =
+        resolve_launch_env_overrides(loaded_settings.skip_stock_dialog, asi_active);
+    let dialog_skip_active = !skip_overrides.is_empty();
+
     let app_w = to_wide_null(exe_path.as_os_str())?;
     let mut cmd_w = build_quoted_command_line(&exe_path)?;
     let cwd_w = to_wide_null(game_dir.as_os_str())?;
-    let extra_refs: Vec<(&str, &str)> = dxvk_overrides
+    let mut extra_refs: Vec<(&str, &str)> = dxvk_overrides
         .iter()
         .map(|(k, v)| (*k, v.as_str()))
         .collect();
+    extra_refs.extend(skip_overrides);
     let env_block = build_steam_env_block_with_extra(std::env::vars_os(), &extra_refs)?;
 
     let si = STARTUPINFOW {
@@ -656,6 +675,7 @@ where
         pid: pi.dwProcessId,
         affinity_applied: effective_mode,
         steam_app_id_injected: true,
+        dialog_skip_active,
     })
 }
 
@@ -1098,6 +1118,34 @@ mod tests {
         assert!(!entries.iter().any(|e| e.contains("deadbeef")));
         assert!(entries.contains(&"DXVK_HUD=devinfo,fps"));
         assert!(entries.contains(&"KEEP=1"));
+
+        // Inherited WRC4_LAUNCHER_SKIP_DIALOG must be stripped case-insensitively.
+        let skip_parent = vec![
+            (
+                OsString::from("wrc4_launcher_skip_dialog"),
+                OsString::from("1"),
+            ),
+            (OsString::from("KEEP"), OsString::from("1")),
+        ];
+        let stripped_block =
+            build_steam_env_block_with_extra(skip_parent, &[]).expect("strip skip dialog");
+        let stripped_text = String::from_utf16_lossy(&stripped_block[..stripped_block.len() - 2]);
+        let stripped_entries: Vec<&str> = stripped_text.split('\0').collect();
+        assert!(
+            !stripped_entries
+                .iter()
+                .any(|e| e.to_ascii_uppercase().contains("WRC4_LAUNCHER_SKIP_DIALOG")),
+            "WRC4_LAUNCHER_SKIP_DIALOG must be stripped from parent env"
+        );
+        assert!(stripped_entries.contains(&"KEEP=1"));
+
+        assert_eq!(
+            resolve_launch_env_overrides(true, true),
+            vec![("WRC4_LAUNCHER_SKIP_DIALOG", "1")]
+        );
+        assert!(resolve_launch_env_overrides(true, false).is_empty());
+        assert!(resolve_launch_env_overrides(false, true).is_empty());
+        assert!(resolve_launch_env_overrides(false, false).is_empty());
 
         let err = build_steam_env_block_with_extra(
             Vec::<(OsString, OsString)>::new(),

@@ -10,7 +10,7 @@ Implementation reference for `WRC4-Launcher` (`v0.1.2`). Cargo and Tauri manifes
 
 - **Desktop shell**: `tauri = "2.13.0"` (`tauri-build = "2.8.0"`, `tauri-plugin-dialog = "2.9.0"`), serving static assets directly from `../src` (`build.frontendDist: "../src"`, `app.withGlobalTauri: true`) with no Node.js runtime dependency or frontend bundler.
 - **Window geometry**: Main window (`label: "main"`, title `"WRC 4 Launcher"`) opens at `960x720` with `minWidth: 820`, `minHeight: 600`, `resizable: true`.
-- **Packaging & resources**: Portable-only configuration with `bundle.active: false` (retaining `publisher`, `copyright`, and `icon`, without NSIS or `webviewInstallMode`). `.github/workflows/release.yml` stages `LICENSE` and `THIRD_PARTY_NOTICES.md` alongside `wrc4-launcher.exe` inside the portable archive.
+- **Packaging & resources**: Portable-only configuration with `bundle.active: false` (retaining `publisher`, `copyright`, and `icon`, without NSIS or `webviewInstallMode`). `.github/workflows/release.yml` stages `LICENSE` and `THIRD_PARTY_NOTICES.md` alongside `wrc4-launcher.exe` inside the portable archive. It never stages a loose `version.dll` next to the 64-bit `wrc4-launcher.exe`; instead, `wrc4-launcher` embeds the 32-bit `wrc4_asi.dll` at compile time when built with `--features embed-asi` (`src-tauri/build.rs` resolves `target/i686-pc-windows-msvc/release/wrc4_asi.dll` and verifies PE32 + 17 `version.dll` exports).
 - **Release startup fallback**: Release builds set `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` (`src-tauri/src/main.rs`) and catch `tauri::Builder::run` failures in `src-tauri/src/lib.rs`. On failure, the app displays a Win32 `MessageBoxW` (`"WRC 4 Launcher — Startup Error"`) asking the user to check Microsoft Edge WebView2 Runtime and exits with status `1`.
 
 ### Rust Toolchain, Dependencies & RAII (`Cargo.toml`, `src-tauri/src/win32_raii.rs`)
@@ -34,7 +34,7 @@ Implementation reference for `WRC4-Launcher` (`v0.1.2`). Cargo and Tauri manifes
 
 ## 2. IPC Surface, Trust Boundaries & Frontend State Machine
 
-### 18 Registered Tauri Commands (`src-tauri/src/lib.rs`)
+### 22 Registered Tauri Commands (`src-tauri/src/lib.rs`)
 
 All commands execute blocking filesystem, network, Win32, or COM work inside `run_blocking` (`tauri::async_runtime::spawn_blocking`) and map thread panics to `ErrorCode::Win32ApiError`:
 
@@ -58,10 +58,14 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 | Mod Staging | `get_staging_status` | `StagingStatus` |
 | | `stage_mod_file(target_relative_path, mod_source_path)` | `StagingStatus` |
 | | `restore_vanilla_file(target_relative_path)` | `StagingStatus` |
+| ASI Proxy | `get_asi_status` | `AsiStatus` |
+| | `deploy_asi_proxy(replace_existing)` | `AsiStatus` |
+| | `set_skip_stock_dialog(enabled)` | `bool` |
+| | `remove_asi_proxy(confirm_unknown)` | `AsiStatus` |
 
 - **DTO & settings serialization (`dto.rs`, `settings.rs`)**: All DTO structs use `#[serde(rename_all = "camelCase")]`; enums serialize in `PascalCase` (`ActiveWrapper::Dxvk { version }` is externally tagged). Persistent preferences live in `%APPDATA%\WRC4-Launcher\settings.json` (`SETTINGS_SCHEMA_VERSION = 1`), including `selectedGpu` and `dxvkHud` (with `#[serde(default)]` backward compatibility for `v0.1.1` configs), with automatic recovery that moves unreadable or mismatched schema files to `settings.json.corrupt` when setting a manual game directory.
-- **21 `ErrorCode` variants (`error.rs`)**: Serialized as `SCREAMING_SNAKE_CASE` inside `ErrorPayload { code, message, detail, recoverable }`:
-  `GAME_NOT_FOUND`, `INVALID_GAME_DIR`, `CONFIG_NOT_FOUND`, `CONFIG_PARSE_FAILED`, `CONFIG_WRITE_FAILED`, `NETWORK_FAILED`, `HASH_MISMATCH`, `ARCHIVE_INVALID`, `WRAPPER_CONFLICT`, `VULKAN_UNAVAILABLE`, `VULKAN_PROBE_FAILED`, `FIREWALL_ACCESS_DENIED`, `FIREWALL_ELEVATION_CANCELLED`, `FIREWALL_UPDATE_FAILED`, `STEAM_NOT_RUNNING`, `STAGING_VANILLA_MISMATCH`, `STAGING_CONFLICT`, `STAGING_IO_FAILED`, `GAME_RUNNING`, `WIN32_API_ERROR`, `NOT_FOUND`.
+- **23 `ErrorCode` variants (`error.rs`)**: Serialized as `SCREAMING_SNAKE_CASE` inside `ErrorPayload { code, message, detail, recoverable }`:
+  `GAME_NOT_FOUND`, `INVALID_GAME_DIR`, `CONFIG_NOT_FOUND`, `CONFIG_PARSE_FAILED`, `CONFIG_WRITE_FAILED`, `NETWORK_FAILED`, `HASH_MISMATCH`, `ARCHIVE_INVALID`, `WRAPPER_CONFLICT`, `VULKAN_UNAVAILABLE`, `VULKAN_PROBE_FAILED`, `FIREWALL_ACCESS_DENIED`, `FIREWALL_ELEVATION_CANCELLED`, `FIREWALL_UPDATE_FAILED`, `STEAM_NOT_RUNNING`, `STAGING_VANILLA_MISMATCH`, `STAGING_CONFLICT`, `STAGING_IO_FAILED`, `GAME_RUNNING`, `WIN32_API_ERROR`, `NOT_FOUND`, `ASI_CONFLICT`, `ASI_UNAVAILABLE`.
 
 ### `AppState` Path Pinning & Path Validation (`lib.rs`)
 
@@ -90,13 +94,20 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 ### `asInvoker` Steam Launch & Hybrid CPU Topology (`src-tauri/src/launch.rs`)
 
 - **Pre-flight session check**: `verify_steam_session_ready()` reads `HKCU\Software\Valve\Steam\ActiveProcess`, requires `pid > 0` and `ActiveUser > 0`, opens the PID with `PROCESS_QUERY_LIMITED_INFORMATION`, verifies `GetExitCodeProcess == STILL_ACTIVE`, and confirms `QueryFullProcessImageNameW` ends with `steam.exe` (case-insensitive).
-- **Environment injection**: `build_steam_env_block_with_extra` strips variables containing interior NULs, any existing `STEAMAPPID`/`STEAMGAMEID`, and inherited `DXVK_*` variables (case-insensitive), injects `SteamAppId=256330` and `SteamGameId=256330` plus `DXVK_HUD`, `DXVK_FILTER_DEVICE_UUID`, or unambiguous `DXVK_FILTER_DEVICE_NAME` when `ActiveWrapper::Dxvk` is active, sorts keys case-insensitively in ASCII-upper UTF-16 order for `CREATE_UNICODE_ENVIRONMENT`, and emits a double-NUL-terminated block. `launch_wrc4_with_ops` also checks `is_wrc4_process_running()` (`ErrorCode::GameRunning`) and fails with `ErrorCode::VulkanUnavailable` if a pinned GPU is missing or ambiguous on pre-1.1 Vulkan drivers.
+- **Environment injection**: `build_steam_env_block_with_extra` strips variables containing interior NULs, any existing `STEAMAPPID`/`STEAMGAMEID`, inherited `DXVK_*` variables (case-insensitive), and inherited `WRC4_LAUNCHER_SKIP_DIALOG`. It injects `SteamAppId=256330` and `SteamGameId=256330`, plus `WRC4_LAUNCHER_SKIP_DIALOG=1` only when `skip_stock_dialog` is enabled in `settings.json` and managed `version.dll` is active (`is_managed_asi_active`), and `DXVK_HUD`, `DXVK_FILTER_DEVICE_UUID`, or unambiguous `DXVK_FILTER_DEVICE_NAME` when `ActiveWrapper::Dxvk` is active, sorting keys case-insensitively in ASCII-upper UTF-16 order for `CREATE_UNICODE_ENVIRONMENT` and emitting a double-NUL-terminated block. `launch_wrc4_with_ops` also checks `is_wrc4_process_running()` (`ErrorCode::GameRunning`) and fails with `ErrorCode::VulkanUnavailable` if a pinned GPU is missing or ambiguous on pre-1.1 Vulkan drivers.
 - **CPU topology & affinity**:
   - Queries `GetLogicalProcessorInformationEx(RelationProcessorCore, ...)` and `GetActiveProcessorGroupCount()`.
   - `is_hybrid = max_eff > min_eff`.
   - `hard_cap_supported = is_hybrid && group_count == 1 && logical_count <= 64 && p_core_mask != 0`.
   - Hybrid systems query `GetSystemCpuSetInformation` (`CpuSetInformation`) for max-`EfficiencyClass` CPU Set IDs and default to `SoftCpuSets`; non-hybrid systems use `Default`.
 - **Process creation**: Calls `CreateProcessW` at the launcher's `asInvoker` integrity with `CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED`, wraps handles in `OwnedHandle` and `SuspendedProcessGuard`, applies `SetProcessDefaultCpuSets` (`SoftPCores`) or `SetProcessAffinityMask` (`HardPCoresCap`), resumes via `ResumeThread` (disarming the guard), and persists `preferred_affinity_mode` non-fatally to `settings.json`.
+
+### 32-Bit `version.dll` ASI Proxy (`crates/wrc4-asi`, `src-tauri/src/asi.rs`)
+
+- **Dual-arch workspace layout**: `crates/wrc4-asi` builds a 32-bit `i686-pc-windows-msvc` `cdylib` (`wrc4_asi.dll`) that exports all 17 `version.dll` symbols and forwards them at runtime to `System32\version.dll` (`GetSystemDirectoryW`).
+- **Opt-in IAT hook**: On `DLL_PROCESS_ATTACH` inside `WRC4.exe`, `wrc4_asi.dll` checks `GetEnvironmentVariableW("WRC4_LAUNCHER_SKIP_DIALOG")`. Only when `"1"` is present does it patch the `ShowConfigurationDialog` IAT slot in `WRC4.exe` (via `VirtualProtect` RAII guard) so the hook calls the original `ShowConfigurationDialog(1, p_arg2)` (`bSkipDialog = 1` silent mode), running native `GameSettingsStruct` and path initialization without opening `DoModal()`. Direct Steam launches omit `WRC4_LAUNCHER_SKIP_DIALOG` and retain stock behavior.
+- **Deployment & cleanup (`asi.rs`)**: `deploy_asi_proxy` verifies the embedded PE32 + 17 exports before writing `<game_dir>\version.dll` and recording its SHA-256 in `_wrc4_launcher\asi_manifest.json` (`schemaVersion: 1`). Unrecognized existing `version.dll` files require `replace_existing` (backing up to `_wrc4_launcher\unknown_version.dll.bak`) or `confirm_unknown` on removal. `remove_asi_proxy` deletes `version.dll` before `asi_manifest.json` so a locked DLL never leaves an untracked file.
+- **Defender / SmartScreen trade-off (`MITRE T1574.001`)**: An unsigned local `version.dll` proxy matches DLL search-order hijacking heuristics (`MITRE T1574.001`). Keeping deployment strictly opt-in, embedding `wrc4_asi.dll` inside `wrc4-launcher.exe` rather than staging a loose `version.dll` in `portable-staging/`, and publishing `SHA256SUMS.txt` limits exposure to users who explicitly enable the bypass.
 
 ### UAC-Isolated Firewall Boundary (`src-tauri/src/firewall.rs`)
 
@@ -170,13 +181,17 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 
 ### CI Checks (`.github/workflows/ci.yml`, `windows-latest`, `pwsh`)
 
-No `package.json` or JavaScript unit test suite exists in the repository; frontend verification runs `node --check src/main.js` alongside Rust workspace checks:
+No `package.json` or JavaScript unit test suite exists in the repository; frontend verification runs `node --check src/main.js` alongside dual-arch Rust workspace checks (`i686-pc-windows-msvc` for `wrc4-asi` before `x86_64` `embed-asi` builds):
 
 ```powershell
 cargo fmt --check
+cargo clippy -p wrc4-asi --target i686-pc-windows-msvc --all-targets --locked -- -D warnings
+cargo test -p wrc4-asi --target i686-pc-windows-msvc --locked
+cargo build --release --locked -p wrc4-asi --target i686-pc-windows-msvc
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --release --workspace --all-targets --locked -- -D warnings
+cargo clippy --release -p wrc4-launcher --all-targets --locked --features tauri/custom-protocol,embed-asi -- -D warnings
 cargo test --workspace --locked
+cargo test -p wrc4-launcher --locked --features embed-asi
 node --check src/main.js
 ```
 
@@ -185,10 +200,11 @@ node --check src/main.js
 Triggered on `v*` tags or `workflow_dispatch`:
 
 ```powershell
-cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol
+cargo build --release --locked -p wrc4-asi --target i686-pc-windows-msvc
+cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol,embed-asi
 ```
 
 The workflow stages two artifacts into `dist-release\` (using tag version `v<version>` on tagged runs, or `tauri.conf.json` `version` on manual dispatch):
 
-1. Portable archive: `wrc4-launcher-v<version>-windows-x86_64-portable.zip` containing `wrc4-launcher.exe`, `LICENSE`, and `THIRD_PARTY_NOTICES.md`
+1. Portable archive: `wrc4-launcher-v<version>-windows-x86_64-portable.zip` containing `wrc4-launcher.exe`, `LICENSE`, and `THIRD_PARTY_NOTICES.md` (never a loose `version.dll`)
 2. Checksums: `SHA256SUMS.txt` (UTF-8 without BOM, sorted by filename, lowercase `<sha256>  <filename>`)

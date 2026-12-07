@@ -12,8 +12,8 @@ A static HTML/CSS/JS + Rust desktop app built with Tauri 2 and Microsoft Edge We
 
 Getting *WRC 4* to run properly on Windows 10/11 usually means fighting `Config.ini` resetting itself to `800x600`, Direct3D 9 quirks on modern GPUs, RakNet UDP connection attempts on startup, hybrid CPU scheduling issues, and manual `.MIX` file swaps with no proper backups. This launcher takes care of that for Windows 10/11 (`x86_64`) Steam installs:
 
-- **Included**: Steam library discovery, `Config.ini` editor with one-time backup and Read-Only protection, Vulkan probe + SHA-256-verified DXVK (`v3.2` / `v2.7.1`) or local 32-bit dgVoodoo2 import, UAC-isolated outbound Windows Firewall rule, hybrid CPU P-core affinity launch options, and allowlisted `.MIX` mod staging.
-- **Out of scope**: Non-Windows platforms, non-Steam or modified `.MIX` baselines outside Steam Build `206910`, and bypassing *WRC 4*'s built-in `ShowConfigurationDialog` (which still opens on launch in this release).
+- **Included**: Steam library discovery, `Config.ini` editor with one-time backup and Read-Only protection, Vulkan probe + SHA-256-verified DXVK (`v3.2` / `v2.7.1`) or local 32-bit dgVoodoo2 import, UAC-isolated outbound Windows Firewall rule, hybrid CPU P-core affinity launch options, optional 32-bit `version.dll` proxy to skip *WRC 4*'s `ShowConfigurationDialog` on launcher starts, and allowlisted `.MIX` mod staging.
+- **Out of scope**: Non-Windows platforms, and non-Steam or modified `.MIX` baselines outside Steam Build `206910`.
 
 ## Requirements
 
@@ -39,17 +39,24 @@ Get-Content .\SHA256SUMS.txt
 
 ### Building from Source
 
-Requires Windows with the MSVC build tools, Rust `1.94` or newer (`edition = "2024"`), and `node` if running the frontend syntax check. No `package.json` or Node bundler is used.
+Requires Windows with the MSVC build tools, Rust `1.94` or newer (`edition = "2024"`), the 32-bit `i686-pc-windows-msvc` Rust target (`rustup target add i686-pc-windows-msvc`) for the optional `version.dll` proxy, and `node` if running the frontend syntax check. No `package.json` or Node bundler is used.
 
 ```powershell
-# Run checks
+# Build and check the 32-bit version.dll proxy first (required before embed-asi)
 cargo fmt --check
+cargo clippy -p wrc4-asi --target i686-pc-windows-msvc --all-targets --locked -- -D warnings
+cargo test -p wrc4-asi --target i686-pc-windows-msvc --locked
+cargo build --release --locked -p wrc4-asi --target i686-pc-windows-msvc
+
+# Run workspace checks and embed-asi checks
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy --release -p wrc4-launcher --all-targets --locked --features tauri/custom-protocol,embed-asi -- -D warnings
 cargo test --workspace --locked
+cargo test -p wrc4-launcher --locked --features embed-asi
 node --check src/main.js
 
-# Build release executable
-cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol
+# Build release executable with embedded 32-bit version.dll proxy
+cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol,embed-asi
 ```
 
 The release executable is written to `target\release\wrc4-launcher.exe`.
@@ -75,6 +82,7 @@ The window opens with a persistent left navigation rail (`01` through `04`) and 
 - **System readiness**: Summarizes `Config.ini`, `Graphics`, `Firewall`, and `Mod Staging` states with direct jump buttons to each tab.
 - **Outbound firewall (RakNet UDP block)**: Toggles the Windows Firewall outbound block rule `WRC4-Launcher Outbound Block (WRC4.exe)` via a UAC prompt.
 - **CPU scheduling and launch affinity**: Inspects processor topology. Hybrid CPUs (P-cores + E-cores) default to **Soft P-core preference** (`SetProcessDefaultCpuSets`), with an optional **Hard P-core cap** (`SetProcessAffinityMask`) on single-group systems up to 64 logical CPUs. Uniform CPUs use **Windows default**.
+- **Stock dialog bypass (`version.dll`)**: Opt-in 32-bit `version.dll` ASI proxy embedded in release builds. Click **Install version.dll** to deploy it to the game folder (tracked in `_wrc4_launcher\asi_manifest.json`; any pre-existing unrecognized `version.dll` is backed up to `_wrc4_launcher\unknown_version.dll.bak` first). When the bypass checkbox is enabled, **Launch WRC 4** sets `WRC4_LAUNCHER_SKIP_DIALOG=1` so the proxy skips `ShowConfigurationDialog`; launching *WRC 4* directly from Steam still shows the stock dialog. Click **Remove version.dll** (or delete `version.dll` from the game folder) to uninstall it cleanly.
 - **Quick-open shortcuts**: Opens the **Game folder**, **Config folder** (`%APPDATA%\Milestone\WRC4`), or **DXVK log** (`WRC4_d3d9.log`) directly, returning a not-found error if the target does not exist yet.
 
 ### 02 Display & Config
@@ -106,8 +114,8 @@ Start Steam and sign in before clicking **Launch WRC 4**. The launcher checks fo
 
 - **Steam Cloud overwrites `Config.ini`**: The launcher checks `<steam_root>\userdata\<account_id>\256330\remotecache.vdf` and `<steam_root>\userdata\<account_id>\config\localconfig.vdf` and warns if Steam Cloud is active for WRC 4. Disable Steam Cloud for WRC 4 in Steam Properties if saved display settings revert on launch.
 - **`CANNOTSAVECONFIG` or Read-Only `Config.ini`**: Marking `Config.ini` Read-Only keeps WRC 4 from resetting unsupported resolutions, which triggers `CANNOTSAVECONFIG` if you try to save settings inside the game. Uncheck **Protect Config.ini (Read-Only)** in **02 Display & Config** when you want WRC 4 itself to save changes.
-- **Stock `ShowConfigurationDialog` appears on launch**: *WRC 4* always shows its built-in configuration window before starting the main game in this release. Confirm your settings in the launcher first, protect `Config.ini` as Read-Only if needed, and proceed past the stock dialog.
-- **Windows SmartScreen, antivirus, or UAC firewall prompts**: Release builds are not Authenticode-signed, so SmartScreen or antivirus tools may prompt on first run or when writing `d3d9.dll`; compare your download against `SHA256SUMS.txt` first. Enabling or removing the outbound firewall rule triggers a standard Windows UAC prompt because modifying Windows Firewall requires administrator privileges, whereas `WRC4.exe` itself stays non-elevated.
+- **Stock `ShowConfigurationDialog` appears on launch**: By default, `version.dll` is not installed, so *WRC 4* opens its built-in configuration window before starting the main game. To skip it on launcher starts, click **Install version.dll** and enable the bypass checkbox in **01 Pre-Flight**.
+- **Windows SmartScreen, antivirus, or UAC firewall prompts**: Release builds are not Authenticode-signed, so SmartScreen or antivirus tools may prompt on first run or when writing `d3d9.dll` or `version.dll`. In particular, Windows Defender and EDR heuristics often flag unsigned local `version.dll` proxies under `MITRE T1574.001` (DLL search-order hijacking) because `version.dll` sits in the game directory and forwards exports to `System32\version.dll`. The `version.dll` proxy is strictly opt-in, is never shipped loose alongside the 64-bit `wrc4-launcher.exe`, and only skips `ShowConfigurationDialog` when `WRC4_LAUNCHER_SKIP_DIALOG=1` is passed by the launcher. Verify your download against `SHA256SUMS.txt` before running it, and use **Remove version.dll** in **01 Pre-Flight** (or delete `version.dll` from the game folder) to remove it at any time. Enabling or removing the outbound firewall rule triggers a standard Windows UAC prompt because modifying Windows Firewall requires administrator privileges, whereas `WRC4.exe` itself stays non-elevated.
 - **Vulkan older than `1.3` or unavailable**: DXVK `v2.7.1` requires Vulkan `1.3` and `v3.2` requires Vulkan `1.4+` (older DXVK `v1.10.3` builds are not offered). On GPUs without Vulkan `1.3+`, use **dgVoodoo2 local x86 import** or remove wrappers to run native Direct3D 9.
 - **Black screen or crash with DXVK and Steam Overlay**: When DXVK is active, the **03 Graphics** tab displays a Steam Overlay advisory. Disable the Steam Overlay in WRC 4's Steam Properties if startup fails with a black screen or crash.
 

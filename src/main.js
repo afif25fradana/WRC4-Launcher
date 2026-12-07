@@ -154,6 +154,18 @@ const api = {
   restoreVanillaFile(targetRelativePath) {
     return this.invoke("restore_vanilla_file", { targetRelativePath });
   },
+  getAsiStatus() {
+    return this.invoke("get_asi_status");
+  },
+  deployAsiProxy(replaceExisting) {
+    return this.invoke("deploy_asi_proxy", { replaceExisting });
+  },
+  setSkipStockDialog(enabled) {
+    return this.invoke("set_skip_stock_dialog", { enabled });
+  },
+  removeAsiProxy(confirmUnknown) {
+    return this.invoke("remove_asi_proxy", { confirmUnknown });
+  },
 };
 
 const state = {
@@ -169,12 +181,14 @@ const state = {
   dgVoodooDllPath: "",
   dgVoodooConfPath: "",
   firewall: null,
+  asi: null,
   cpu: null,
   cpuError: null,
   errors: {
     env: null,
     config: null,
     firewall: null,
+    asi: null,
     graphics: null,
     staging: null,
   },
@@ -198,6 +212,7 @@ const state = {
     wrapperRemove: false,
     firewall: false,
     firewallAction: null,
+    asi: false,
     launch: false,
     stagingTarget: null,
   },
@@ -207,6 +222,7 @@ const state = {
     config: null,
     graphics: null,
     firewall: null,
+    asi: null,
     launch: null,
     staging: null,
   },
@@ -245,6 +261,12 @@ function cacheDom() {
   dom.cpuTopologyDetail = document.getElementById("cpu-topology-detail");
   dom.affinityRadios = Array.from(document.querySelectorAll('input[name="affinityMode"]'));
   dom.affinityHardcapHint = document.getElementById("affinity-hardcap-hint");
+  dom.asiStateBadge = document.getElementById("asi-state-badge");
+  dom.asiStateDetail = document.getElementById("asi-state-detail");
+  dom.asiSkipDialogToggle = document.getElementById("asi-skip-dialog-toggle");
+  dom.btnAsiDeploy = document.getElementById("btn-asi-deploy");
+  dom.btnAsiRemove = document.getElementById("btn-asi-remove");
+  dom.asiNotice = document.getElementById("asi-notice");
 
   dom.configNoticeSlot = document.getElementById("config-notice-slot");
   dom.configReadonlyWarning = document.getElementById("config-readonly-warning");
@@ -378,6 +400,7 @@ function hasAnyBusyOperation() {
     b.dgVoodooImport ||
     b.wrapperRemove ||
     b.firewall ||
+    b.asi ||
     b.launch ||
     b.stagingTarget !== null
   );
@@ -762,6 +785,75 @@ function renderPreflight() {
   renderReadinessTable(hasGameDir);
   renderFirewallSection(hasGameDir);
   renderCpuSection();
+  renderAsiSection(hasGameDir);
+}
+
+function renderAsiSection(hasGameDir) {
+  const busy = hasAnyBusyOperation();
+  const envFailed = isEnvFailed();
+
+  if (envFailed) {
+    setBadge(dom.asiStateBadge, "Unavailable", "err");
+    dom.asiStateDetail.textContent = "Environment detection failed; ASI proxy status unavailable.";
+    dom.asiSkipDialogToggle.checked = false;
+    dom.asiSkipDialogToggle.disabled = true;
+    dom.btnAsiDeploy.disabled = true;
+    dom.btnAsiRemove.disabled = true;
+  } else if (!hasGameDir) {
+    setBadge(dom.asiStateBadge, "Requires game folder", "muted");
+    dom.asiStateDetail.textContent = "Select the WRC 4 installation folder to manage version.dll.";
+    dom.asiSkipDialogToggle.checked = false;
+    dom.asiSkipDialogToggle.disabled = true;
+    dom.btnAsiDeploy.disabled = true;
+    dom.btnAsiRemove.disabled = true;
+  } else if (!state.asi) {
+    setBadge(dom.asiStateBadge, state.errors.asi ? "Unavailable" : "Checking...", state.errors.asi ? "err" : "info");
+    dom.asiStateDetail.textContent = state.errors.asi
+      ? state.errors.asi.message
+      : "Checking version.dll ASI proxy status...";
+    dom.asiSkipDialogToggle.checked = false;
+    dom.asiSkipDialogToggle.disabled = true;
+    dom.btnAsiDeploy.disabled = true;
+    dom.btnAsiRemove.disabled = true;
+  } else {
+    const asi = state.asi;
+    dom.asiSkipDialogToggle.checked = Boolean(asi.skipStockDialog);
+    dom.asiSkipDialogToggle.disabled = busy || asi.state !== "InstalledManaged";
+
+    if (asi.state === "InstalledManaged") {
+      setBadge(dom.asiStateBadge, "Installed (Managed)", "ok");
+      dom.asiStateDetail.textContent = asi.skipStockDialog
+        ? "Managed version.dll is active and stock dialog bypass is enabled for launcher starts."
+        : "Managed version.dll is installed. Enable the checkbox above to skip the stock setup dialog on launch.";
+    } else if (asi.state === "UnknownExternalVersionDll") {
+      setBadge(dom.asiStateBadge, "Foreign version.dll", "warn");
+      dom.asiStateDetail.textContent =
+        "An unrecognized version.dll was found in the game folder. Replacing it backs up the original to _wrc4_launcher\\unknown_version.dll.bak.";
+    } else if (asi.state === "ManifestWithoutDll") {
+      setBadge(dom.asiStateBadge, "Missing version.dll", "warn");
+      dom.asiStateDetail.textContent =
+        "Launcher manifest exists, but version.dll is missing from the game folder. Reinstall or remove the manifest.";
+    } else {
+      setBadge(dom.asiStateBadge, "Not installed", "muted");
+      dom.asiStateDetail.textContent = asi.embeddedAvailable
+        ? "Optional version.dll ASI proxy is not installed. Stock WRC 4 setup dialog will appear on launch."
+        : "Embedded wrc4_asi.dll is not included in this build.";
+    }
+
+    dom.btnAsiDeploy.disabled = busy || !asi.embeddedAvailable;
+    setButtonText(
+      dom.btnAsiDeploy,
+      state.busy.asi
+        ? "Working..."
+        : asi.state === "InstalledManaged"
+          ? "Reinstall / Update version.dll"
+          : "Install version.dll"
+    );
+    dom.btnAsiRemove.disabled = busy || asi.state === "NotInstalled";
+    setButtonText(dom.btnAsiRemove, state.busy.asi ? "Working..." : "Remove version.dll");
+  }
+
+  renderNoticeSlot(dom.asiNotice, state.notices.asi);
 }
 
 function renderReadinessTable(hasGameDir) {
@@ -1121,10 +1213,15 @@ function renderConfigView() {
     Boolean(state.lastConfigSave && state.lastConfigSave.readOnlyWarning);
 
   if (showReadOnlyWarning) {
+    const asiBypassActive = Boolean(
+      state.asi && state.asi.state === "InstalledManaged" && state.asi.skipStockDialog
+    );
     const customMsg =
       state.lastConfigSave && state.lastConfigSave.readOnlyWarning
         ? state.lastConfigSave.readOnlyWarning
-        : "Read-Only active: clicking Save or Play inside the stock WRC 4 setup dialog triggers CANNOTSAVECONFIG. Use this launcher to edit settings, or uncheck Read-Only.";
+        : asiBypassActive
+          ? "Read-Only active with Stock Dialog Bypass enabled: the launcher skips the stock WRC 4 setup dialog (avoiding CANNOTSAVECONFIG) while keeping Config.ini protected from game overwrites."
+          : "Read-Only active: clicking Save or Play inside the stock WRC 4 setup dialog triggers CANNOTSAVECONFIG. Use this launcher to edit settings, enable Stock Dialog Bypass in Pre-Flight, or uncheck Read-Only.";
     dom.configReadonlyWarning.hidden = false;
     dom.configReadonlyWarning.replaceChildren(
       buildBannerElement({
@@ -1630,6 +1727,7 @@ async function initializeApp() {
   state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
   state.selectedDxvkVersion = "V2_7_1";
   state.firewall = null;
+  state.asi = null;
   state.cpu = null;
   state.cpuError = null;
   state.staging = null;
@@ -1639,6 +1737,7 @@ async function initializeApp() {
     env: null,
     config: null,
     firewall: null,
+    asi: null,
     graphics: null,
     staging: null,
   };
@@ -1647,6 +1746,7 @@ async function initializeApp() {
   state.notices.config = null;
   state.notices.graphics = null;
   state.notices.firewall = null;
+  state.notices.asi = null;
   state.notices.launch = null;
   state.notices.staging = null;
   syncConfigFormFromDraft();
@@ -1675,14 +1775,16 @@ async function initializeApp() {
   if (!hasGameDir) {
     state.graphics = null;
     state.staging = null;
+    state.asi = null;
   }
 
-  const [cfgRes, fwRes, cpuRes, gfxRes, stgRes] = await Promise.allSettled([
+  const [cfgRes, fwRes, cpuRes, gfxRes, stgRes, asiRes] = await Promise.allSettled([
     api.readConfigIni(),
     api.queryFirewallStatus(),
     api.probeCpuTopology(),
     hasGameDir ? api.probeGraphicsStatus() : Promise.resolve(null),
     hasGameDir ? api.getStagingStatus() : Promise.resolve(null),
+    hasGameDir ? api.getAsiStatus() : Promise.resolve(null),
   ]);
 
   if (cfgRes.status === "fulfilled") {
@@ -1777,6 +1879,22 @@ async function initializeApp() {
         detail: err.detail,
       };
     }
+
+    if (asiRes.status === "fulfilled" && asiRes.value) {
+      state.asi = asiRes.value;
+      state.errors.asi = null;
+      state.notices.asi = null;
+    } else if (asiRes.status === "rejected") {
+      const err = normalizeError(asiRes.reason);
+      state.asi = null;
+      state.errors.asi = err;
+      state.notices.asi = {
+        tone: "err",
+        title: "ASI proxy probe failed (" + err.code + ")",
+        text: err.message,
+        detail: err.detail,
+      };
+    }
   }
 
   state.busy.init = false;
@@ -1813,11 +1931,13 @@ async function handleBrowseGameDir() {
     state.selectedDxvkVersion = "V2_7_1";
     syncDxvkFormFromDraft();
     state.firewall = null;
+    state.asi = null;
     state.staging = null;
     state.launchResult = null;
     state.errors.env = null;
     state.errors.graphics = null;
     state.errors.firewall = null;
+    state.errors.asi = null;
     state.errors.staging = null;
     state.pendingRestoreTarget = null;
     state.notices.dir = {
@@ -1829,6 +1949,7 @@ async function handleBrowseGameDir() {
     state.notices.global = null;
     state.notices.graphics = null;
     state.notices.firewall = null;
+    state.notices.asi = null;
     state.notices.staging = null;
     state.notices.launch = null;
 
@@ -1839,10 +1960,11 @@ async function handleBrowseGameDir() {
       state.configReadOnlyDraft = Boolean(state.env.configIsReadOnly);
     }
 
-    const [gfxRes, fwRes, stgRes, cfgRes, cpuRes] = await Promise.allSettled([
+    const [gfxRes, fwRes, stgRes, asiRes, cfgRes, cpuRes] = await Promise.allSettled([
       api.probeGraphicsStatus(),
       api.queryFirewallStatus(),
       api.getStagingStatus(),
+      api.getAsiStatus(),
       needsConfigAndCpuRecovery ? api.readConfigIni() : Promise.resolve(null),
       needsConfigAndCpuRecovery ? api.probeCpuTopology() : Promise.resolve(null),
     ]);
@@ -1934,6 +2056,22 @@ async function handleBrowseGameDir() {
       state.notices.staging = {
         tone: "err",
         title: "Mod staging probe failed (" + err.code + ")",
+        text: err.message,
+        detail: err.detail,
+      };
+    }
+
+    if (asiRes.status === "fulfilled") {
+      state.asi = asiRes.value;
+      state.errors.asi = null;
+      state.notices.asi = null;
+    } else {
+      const err = normalizeError(asiRes.reason);
+      state.asi = null;
+      state.errors.asi = err;
+      state.notices.asi = {
+        tone: "err",
+        title: "ASI proxy probe failed (" + err.code + ")",
         text: err.message,
         detail: err.detail,
       };
@@ -2674,6 +2812,133 @@ async function handleFirewallToggle(enable) {
   }
 }
 
+async function handleToggleAsiSkipDialog() {
+  if (hasAnyBusyOperation() || !state.asi || state.asi.state !== "InstalledManaged") {
+    return;
+  }
+  const desired = Boolean(dom.asiSkipDialogToggle.checked);
+  state.busy.asi = true;
+  state.notices.asi = null;
+  renderAll();
+
+  try {
+    const saved = await api.setSkipStockDialog(desired);
+    state.asi.skipStockDialog = Boolean(saved);
+    state.notices.asi = {
+      tone: "ok",
+      title: saved ? "Stock dialog bypass enabled" : "Stock dialog bypass disabled",
+      text: saved
+        ? "WRC4_LAUNCHER_SKIP_DIALOG=1 will be injected when launching from this launcher."
+        : "WRC 4 will show the stock setup dialog on launch.",
+    };
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.notices.asi = {
+      tone: "err",
+      title: "Could not update dialog bypass (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+  } finally {
+    state.busy.asi = false;
+    renderAll();
+  }
+}
+
+async function handleDeployAsi() {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
+    return;
+  }
+  state.busy.asi = true;
+  state.notices.asi = null;
+  renderAll();
+
+  try {
+    try {
+      state.asi = await api.deployAsiProxy(false);
+    } catch (rawErr) {
+      const err = normalizeError(rawErr);
+      if (err.code !== "ASI_CONFLICT") {
+        throw rawErr;
+      }
+      const confirmed = await showConfirm({
+        title: "Replace unrecognized version.dll?",
+        text: "An existing version.dll not managed by WRC 4 Launcher was detected. Replacing it backs up the original to _wrc4_launcher\\unknown_version.dll.bak.",
+        confirmLabel: "Backup & Replace",
+        danger: true,
+      });
+      if (!confirmed) {
+        return;
+      }
+      state.asi = await api.deployAsiProxy(true);
+    }
+    state.notices.asi = {
+      tone: "ok",
+      title: "version.dll installed",
+      text: state.asi.backupExists
+        ? "Managed version.dll installed. Previous version.dll was backed up to _wrc4_launcher\\unknown_version.dll.bak."
+        : "Managed version.dll installed.",
+    };
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.notices.asi = {
+      tone: "err",
+      title: "ASI install failed (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+  } finally {
+    state.busy.asi = false;
+    renderAll();
+  }
+}
+
+async function handleRemoveAsi() {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
+    return;
+  }
+  state.busy.asi = true;
+  state.notices.asi = null;
+  renderAll();
+
+  try {
+    try {
+      state.asi = await api.removeAsiProxy(false);
+    } catch (rawErr) {
+      const err = normalizeError(rawErr);
+      if (err.code !== "ASI_CONFLICT") {
+        throw rawErr;
+      }
+      const confirmed = await showConfirm({
+        title: "Delete unrecognized version.dll?",
+        text: "The version.dll in your game folder is not managed by WRC 4 Launcher. Removing it will back up the file to _wrc4_launcher\\unknown_version.dll.bak before deleting it.",
+        confirmLabel: "Backup & Delete",
+        danger: true,
+      });
+      if (!confirmed) {
+        return;
+      }
+      state.asi = await api.removeAsiProxy(true);
+    }
+    state.notices.asi = {
+      tone: "ok",
+      title: "version.dll removed",
+      text: "Removed version.dll from the game folder.",
+    };
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.notices.asi = {
+      tone: "err",
+      title: "ASI removal failed (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+  } finally {
+    state.busy.asi = false;
+    renderAll();
+  }
+}
+
 async function handleLaunchWrc4() {
   if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
     return;
@@ -2846,6 +3111,9 @@ function bindEvents() {
   dom.btnOpenGameDir.addEventListener("click", () => handleOpenLauncherTarget("GameDir", dom.btnOpenGameDir));
   dom.btnFirewallEnable.addEventListener("click", () => handleFirewallToggle(true));
   dom.btnFirewallDisable.addEventListener("click", () => handleFirewallToggle(false));
+  dom.asiSkipDialogToggle.addEventListener("change", handleToggleAsiSkipDialog);
+  dom.btnAsiDeploy.addEventListener("click", handleDeployAsi);
+  dom.btnAsiRemove.addEventListener("click", handleRemoveAsi);
   dom.btnLaunchWrc4.addEventListener("click", handleLaunchWrc4);
 
   for (const radio of dom.affinityRadios) {

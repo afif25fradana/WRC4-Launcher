@@ -1,0 +1,12 @@
+[package]
+name = "wrc4-asi"
+version = "0.2.0"
+edition = "2024"
+rust-version = "1.94"
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true

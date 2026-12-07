@@ -27,6 +27,7 @@ jobs:
         with:
           toolchain: stable
           components: clippy, rustfmt
+          targets: i686-pc-windows-msvc
 
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -34,17 +35,32 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check
 
+      - name: Run Clippy (wrc4-asi i686)
+        run: cargo clippy -p wrc4-asi --target i686-pc-windows-msvc --all-targets --locked -- -D warnings
+
+      - name: Run tests (wrc4-asi i686)
+        run: cargo test -p wrc4-asi --target i686-pc-windows-msvc --locked
+
+      - name: Build release (wrc4-asi i686)
+        run: cargo build --release --locked -p wrc4-asi --target i686-pc-windows-msvc
+
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      - name: Run Clippy (release + embed-asi)
+        run: cargo clippy --release -p wrc4-launcher --all-targets --locked --features tauri/custom-protocol,embed-asi -- -D warnings
+
       - name: Run tests
         run: cargo test --workspace --locked
+
+      - name: Run tests (embed-asi)
+        run: cargo test -p wrc4-launcher --locked --features embed-asi
 
       - name: Check frontend syntax
         run: node --check src/main.js
 
       - name: Build release binary
-        run: cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol
+        run: cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol,embed-asi
 
       - name: Stage release artifacts
         env:

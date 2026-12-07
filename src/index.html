@@ -208,6 +208,29 @@
                   </fieldset>
                 </section>
               </div>
+
+              <section class="panel-section" id="asi-bypass-section">
+                <div class="section-header">
+                  <h2>Stock dialog bypass (<code class="mono">version.dll</code>)</h2>
+                  <span id="asi-state-badge" class="badge badge-info">Checking...</span>
+                </div>
+                <p id="asi-state-detail" class="section-desc">
+                  Optional <code class="mono">version.dll</code> ASI proxy skips the stock WRC 4 configuration dialog on launch when enabled.
+                </p>
+                <label class="checkbox-row" for="asi-skip-dialog-toggle">
+                  <input type="checkbox" id="asi-skip-dialog-toggle" />
+                  <span>Skip stock WRC 4 setup dialog on launch</span>
+                </label>
+                <div class="inline-actions">
+                  <button type="button" class="btn btn-secondary" id="btn-asi-deploy">
+                    <span class="btn-label">Install version.dll</span>
+                  </button>
+                  <button type="button" class="btn btn-secondary" id="btn-asi-remove">
+                    <span class="btn-label">Remove version.dll</span>
+                  </button>
+                </div>
+                <div id="asi-notice" class="notice-slot" role="status" aria-live="polite"></div>
+              </section>
             </div>
 
             <!-- View 2: Display & Config -->

@@ -536,6 +536,7 @@ body {
 
 .panel-section + .panel-section,
 .panel-section + .preflight-split,
+.preflight-split + .panel-section,
 .panel-section + .banner-slot:not([hidden]),
 .banner:not([hidden]) + .panel-section,
 .banner:not([hidden]) + form,
