@@ -5,6 +5,19 @@ const VIEW_TITLES = Object.freeze({
   config: "Display & Config",
   graphics: "Graphics",
   staging: "Mod Staging",
+  tweaks: "Game Tweaks",
+});
+
+const DEFAULT_GAME_TWEAKS = Object.freeze({
+  skipIntro: false,
+  disableBloom: false,
+  disableDof: false,
+  disableMotionBlur: false,
+  disableLensFlare: false,
+  disableVignetting: false,
+  shadowQuality: "Stock",
+  disableWaterDrops: false,
+  cleanCar: false,
 });
 
 const DEFAULT_WRC4_CONFIG = Object.freeze({
@@ -173,6 +186,15 @@ const api = {
   restoreVanillaFile(targetRelativePath) {
     return this.invoke("restore_vanilla_file", { targetRelativePath });
   },
+  getGameTweaksStatus() {
+    return this.invoke("get_game_tweaks_status");
+  },
+  applyGameTweaks(tweaks) {
+    return this.invoke("apply_game_tweaks", { tweaks });
+  },
+  resetGameTweaks() {
+    return this.invoke("reset_game_tweaks");
+  },
   getAsiStatus() {
     return this.invoke("get_asi_status");
   },
@@ -205,6 +227,8 @@ const state = {
   cpuError: null,
   postLaunchBehavior: "KeepOpen",
   saveSnapshots: null,
+  gameTweaks: null,
+  gameTweaksDraft: cloneData(DEFAULT_GAME_TWEAKS),
   errors: {
     env: null,
     config: null,
@@ -213,6 +237,7 @@ const state = {
     graphics: null,
     staging: null,
     saveSnapshots: null,
+    gameTweaks: null,
   },
   affinityMode: "Default",
   affinityUserSelected: false,
@@ -239,6 +264,8 @@ const state = {
     saveSnapshot: false,
     launch: false,
     stagingTarget: null,
+    gameTweaks: false,
+    gameTweaksAction: null,
   },
   notices: {
     global: null,
@@ -251,6 +278,7 @@ const state = {
     saveSnapshots: null,
     launch: null,
     staging: null,
+    gameTweaks: null,
   },
 };
 
@@ -377,6 +405,33 @@ function cacheDom() {
   dom.stagingTbody = document.getElementById("staging-tbody");
   dom.stagingEmptyState = document.getElementById("staging-empty-state");
 
+  dom.navTweaksDirtyDot = document.getElementById("nav-tweaks-dirty-dot");
+  dom.tweaksNoticeSlot = document.getElementById("tweaks-notice-slot");
+  dom.tweaksDriftBanner = document.getElementById("tweaks-drift-banner");
+  dom.tweaksShaBanner = document.getElementById("tweaks-sha-banner");
+  dom.tweaksStateBadge = document.getElementById("tweaks-state-badge");
+  dom.tweaksBaseSource = document.getElementById("tweaks-base-source");
+  dom.tweaksActiveCount = document.getElementById("tweaks-active-count");
+  dom.tweaksForm = document.getElementById("tweaks-form");
+  dom.tweakSkipIntro = document.getElementById("tweak-skip-intro");
+  dom.tweakNoWaterDrops = document.getElementById("tweak-no-waterdrops");
+  dom.tweakCleanCar = document.getElementById("tweak-clean-car");
+  dom.tweakNoBloom = document.getElementById("tweak-no-bloom");
+  dom.tweakNoDof = document.getElementById("tweak-no-dof");
+  dom.tweakNoMotionBlur = document.getElementById("tweak-no-motion-blur");
+  dom.tweakNoLensFlare = document.getElementById("tweak-no-lens-flare");
+  dom.tweakNoVignetting = document.getElementById("tweak-no-vignetting");
+  dom.tweakShadowRadios = Array.from(document.querySelectorAll('input[name="tweakShadowQuality"]'));
+  dom.tweaksDeployMode = document.getElementById("tweaks-deploy-mode");
+  dom.tweaksLiveSha = document.getElementById("tweaks-live-sha");
+  dom.tweaksExpectedSha = document.getElementById("tweaks-expected-sha");
+  dom.tweaksComposedPath = document.getElementById("tweaks-composed-path");
+  dom.tweaksManifestPath = document.getElementById("tweaks-manifest-path");
+  dom.tweaksDirtyPill = document.getElementById("tweaks-dirty-pill");
+  dom.btnApplyTweaks = document.getElementById("btn-apply-tweaks");
+  dom.btnDiscardTweaks = document.getElementById("btn-discard-tweaks");
+  dom.btnResetTweaks = document.getElementById("btn-reset-tweaks");
+
   dom.confirmDialog = document.getElementById("confirm-dialog");
   dom.dialogTitle = document.getElementById("dialog-title");
   dom.dialogDesc = document.getElementById("dialog-desc");
@@ -414,7 +469,24 @@ function buildBannerElement(notice) {
   }
   banner.appendChild(body);
 
-  if (notice.actionLabel && typeof notice.onAction === "function") {
+  const actionList = Array.isArray(notice.actions)
+    ? notice.actions.filter((item) => item && item.label && typeof item.onClick === "function")
+    : [];
+  if (actionList.length > 0) {
+    const actions = el("div", "banner-actions");
+    for (const item of actionList) {
+      const btn = el(
+        "button",
+        item.variant === "danger" ? "btn btn-danger" : "btn btn-secondary",
+        item.label
+      );
+      btn.type = "button";
+      btn.disabled = Boolean(item.disabled);
+      btn.addEventListener("click", item.onClick);
+      actions.appendChild(btn);
+    }
+    banner.appendChild(actions);
+  } else if (notice.actionLabel && typeof notice.onAction === "function") {
     const actions = el("div", "banner-actions");
     const btn = el("button", "btn btn-secondary", notice.actionLabel);
     btn.type = "button";
@@ -445,6 +517,7 @@ function hasAnyBusyOperation() {
     b.postLaunch ||
     b.saveSnapshot ||
     b.launch ||
+    b.gameTweaks ||
     b.stagingTarget !== null
   );
 }
@@ -672,6 +745,7 @@ function renderAll() {
   renderConfigView();
   renderGraphicsView();
   renderStagingView();
+  renderGameTweaksView();
   dom.btnRefreshAll.disabled = hasAnyBusyOperation();
 }
 
@@ -1211,6 +1285,54 @@ function renderReadinessTable(hasGameDir) {
     tone: stgTone,
     btnText: "Open",
     targetView: "staging",
+  });
+
+  // Row 5: Game Tweaks
+  let twkText = "Requires game folder";
+  let twkTone = "muted";
+  if (envFailed) {
+    twkText = "Unavailable";
+    twkTone = "err";
+  } else if (hasGameDir) {
+    const gt = state.gameTweaks;
+    if (!gt) {
+      if (state.errors.gameTweaks) {
+        twkText = "Unavailable (probe failed)";
+        twkTone = "err";
+      } else if (!state.busy.init && !state.busy.dirPick) {
+        twkText = "Unavailable";
+        twkTone = "warn";
+      } else {
+        twkText = "Checking...";
+        twkTone = "info";
+      }
+    } else if (
+      gt.liveState === "DriftedResetToVanilla" ||
+      gt.liveState === "DriftedUnknownExternal"
+    ) {
+      twkText = "Drifted (review needed)";
+      twkTone = "warn";
+    } else if (gt.hasActiveTweaks) {
+      const n = countActiveGameTweaks(gt.appliedTweaks);
+      twkText = n + (n === 1 ? " tweak active" : " tweaks active");
+      twkTone = "ok";
+    } else if (gt.liveState === "StagedModOnly") {
+      twkText = "Staged mod (no tweaks)";
+      twkTone = "info";
+    } else if (gt.liveState === "Vanilla") {
+      twkText = "Vanilla";
+      twkTone = "info";
+    } else {
+      twkText = "Unknown (" + String(gt.liveState) + ")";
+      twkTone = "warn";
+    }
+  }
+  rows.push({
+    label: "Game Tweaks",
+    status: twkText,
+    tone: twkTone,
+    btnText: "Configure",
+    targetView: "tweaks",
   });
 
   const trNodes = rows.map((row) => {
@@ -1845,7 +1967,36 @@ function renderStagingView(focusTarget) {
 
     // State
     const stateTd = document.createElement("td");
-    stateTd.appendChild(entry ? createBadge("Staged", "ok") : createBadge("Vanilla", "muted"));
+    const isDataMixRow = targetPath.toLowerCase() === "data.mix";
+    const gt = isDataMixRow ? state.gameTweaks : null;
+    const isTweakedLive = Boolean(gt && gt.hasActiveTweaks && gt.liveState === "Tweaked");
+    const isTweaksDrifted = Boolean(
+      gt &&
+        (gt.liveState === "DriftedResetToVanilla" ||
+          gt.liveState === "DriftedUnknownExternal")
+    );
+    const primaryBadge = entry ? createBadge("Staged", "ok") : createBadge("Vanilla", "muted");
+    if (isTweakedLive) {
+      const activeTweaksCount = countActiveGameTweaks(gt.appliedTweaks);
+      const stack = el("div", "staging-state-stack");
+      stack.appendChild(primaryBadge);
+      const tweaksBadge = createBadge(
+        "+" + activeTweaksCount + (activeTweaksCount === 1 ? " tweak" : " tweaks"),
+        "info"
+      );
+      tweaksBadge.title = "Active Game Tweaks are composed onto Data.mix.";
+      stack.appendChild(tweaksBadge);
+      stateTd.appendChild(stack);
+    } else if (isTweaksDrifted) {
+      const stack = el("div", "staging-state-stack");
+      stack.appendChild(primaryBadge);
+      const driftedBadge = createBadge("Tweaks drifted", "warn");
+      driftedBadge.title = "Live Data.mix drifted from expected Game Tweaks checksum.";
+      stack.appendChild(driftedBadge);
+      stateTd.appendChild(stack);
+    } else {
+      stateTd.appendChild(primaryBadge);
+    }
     tr.appendChild(stateTd);
 
     // Deploy mode
@@ -1939,6 +2090,306 @@ function renderStagingView(focusTarget) {
   }
 }
 
+function normalizeGameTweaksConfig(raw) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const shadow =
+    src.shadowQuality === "Off" ||
+    src.shadowQuality === "Low" ||
+    src.shadowQuality === "Stock" ||
+    src.shadowQuality === "High"
+      ? src.shadowQuality
+      : "Stock";
+  return {
+    skipIntro: Boolean(src.skipIntro),
+    disableBloom: Boolean(src.disableBloom),
+    disableDof: Boolean(src.disableDof),
+    disableMotionBlur: Boolean(src.disableMotionBlur),
+    disableLensFlare: Boolean(src.disableLensFlare),
+    disableVignetting: Boolean(src.disableVignetting),
+    shadowQuality: shadow,
+    disableWaterDrops: Boolean(src.disableWaterDrops),
+    cleanCar: Boolean(src.cleanCar),
+  };
+}
+
+function areGameTweaksEqual(a, b) {
+  const left = normalizeGameTweaksConfig(a);
+  const right = normalizeGameTweaksConfig(b);
+  return (
+    left.skipIntro === right.skipIntro &&
+    left.disableBloom === right.disableBloom &&
+    left.disableDof === right.disableDof &&
+    left.disableMotionBlur === right.disableMotionBlur &&
+    left.disableLensFlare === right.disableLensFlare &&
+    left.disableVignetting === right.disableVignetting &&
+    left.shadowQuality === right.shadowQuality &&
+    left.disableWaterDrops === right.disableWaterDrops &&
+    left.cleanCar === right.cleanCar
+  );
+}
+
+function countActiveGameTweaks(cfg) {
+  const c = normalizeGameTweaksConfig(cfg);
+  return (
+    Number(c.skipIntro) +
+    Number(c.disableBloom) +
+    Number(c.disableDof) +
+    Number(c.disableMotionBlur) +
+    Number(c.disableLensFlare) +
+    Number(c.disableVignetting) +
+    Number(c.shadowQuality !== "Stock") +
+    Number(c.disableWaterDrops) +
+    Number(c.cleanCar)
+  );
+}
+
+function isGameTweaksVanilla(cfg) {
+  return countActiveGameTweaks(cfg) === 0;
+}
+
+function isGameTweaksDirty() {
+  if (!state.gameTweaks) {
+    return !areGameTweaksEqual(state.gameTweaksDraft, DEFAULT_GAME_TWEAKS);
+  }
+  return !areGameTweaksEqual(state.gameTweaksDraft, state.gameTweaks.appliedTweaks);
+}
+
+function syncGameTweaksFormFromDraft() {
+  const d = normalizeGameTweaksConfig(state.gameTweaksDraft);
+  dom.tweakSkipIntro.checked = d.skipIntro;
+  dom.tweakNoWaterDrops.checked = d.disableWaterDrops;
+  dom.tweakCleanCar.checked = d.cleanCar;
+  dom.tweakNoBloom.checked = d.disableBloom;
+  dom.tweakNoDof.checked = d.disableDof;
+  dom.tweakNoMotionBlur.checked = d.disableMotionBlur;
+  dom.tweakNoLensFlare.checked = d.disableLensFlare;
+  dom.tweakNoVignetting.checked = d.disableVignetting;
+  for (const radio of dom.tweakShadowRadios) {
+    radio.checked = radio.value === d.shadowQuality;
+  }
+}
+
+function readGameTweaksFromForm() {
+  const checkedShadow = dom.tweakShadowRadios.find((r) => r.checked);
+  return normalizeGameTweaksConfig({
+    skipIntro: dom.tweakSkipIntro.checked,
+    disableWaterDrops: dom.tweakNoWaterDrops.checked,
+    cleanCar: dom.tweakCleanCar.checked,
+    disableBloom: dom.tweakNoBloom.checked,
+    disableDof: dom.tweakNoDof.checked,
+    disableMotionBlur: dom.tweakNoMotionBlur.checked,
+    disableLensFlare: dom.tweakNoLensFlare.checked,
+    disableVignetting: dom.tweakNoVignetting.checked,
+    shadowQuality: checkedShadow ? checkedShadow.value : "Stock",
+  });
+}
+
+function formatTweaksBaseSource(baseSource) {
+  if (baseSource === "StagedMod") {
+    return "Staged external Data.mix mod (04 Mod Staging)";
+  }
+  return "Vanilla Data.mix (Build 206910)";
+}
+
+function formatTweaksDeployMode(deployMode) {
+  if (deployMode === "Hardlink") {
+    return "Hardlink";
+  }
+  if (deployMode === "Copy") {
+    return "Copy";
+  }
+  return "None";
+}
+
+function formatTweaksLiveStateBadge(status) {
+  if (status.liveState === "Tweaked") {
+    const n = countActiveGameTweaks(status.appliedTweaks);
+    return {
+      text: "Tweaked (" + n + (n === 1 ? " active)" : " active)"),
+      tone: "ok",
+    };
+  }
+  if (status.liveState === "StagedModOnly") {
+    return { text: "Staged mod (no tweaks)", tone: "info" };
+  }
+  if (status.liveState === "DriftedResetToVanilla") {
+    return { text: "Drifted (Vanilla on disk)", tone: "warn" };
+  }
+  if (status.liveState === "DriftedUnknownExternal") {
+    return { text: "Drifted (External Data.mix)", tone: "warn" };
+  }
+  if (status.liveState === "Vanilla") {
+    return { text: "Vanilla", tone: "muted" };
+  }
+  return { text: "Unknown (" + String(status.liveState) + ")", tone: "warn" };
+}
+
+function renderGameTweaksView() {
+  const hasGameDir = Boolean(state.env && state.env.gameDir);
+  const envFailed = isEnvFailed();
+  const status = state.gameTweaks;
+  const anyBusy = hasAnyBusyOperation();
+  const dirty = hasGameDir && !envFailed && isGameTweaksDirty();
+
+  dom.navTweaksDirtyDot.hidden = !dirty;
+  renderNoticeSlot(dom.tweaksNoticeSlot, state.notices.gameTweaks);
+
+  const isDrifted = Boolean(
+    status &&
+      (status.liveState === "DriftedResetToVanilla" ||
+        status.liveState === "DriftedUnknownExternal")
+  );
+
+  // Banner priority: show drift recovery first; suppress SHA_DATAMIX_MODIFIED when drifted
+  // (especially DriftedResetToVanilla where live Data.mix on disk is currently vanilla).
+  if (hasGameDir && !envFailed && isDrifted) {
+    const isVanillaDrift = status.liveState === "DriftedResetToVanilla";
+    const actions = [];
+    if (status.hasActiveTweaks) {
+      actions.push({
+        label: "Re-apply tweaks",
+        disabled: anyBusy,
+        onClick: () => handleApplyGameTweaks(null, status.appliedTweaks),
+      });
+    }
+    if (status.hasActiveTweaks || status.vanillaBackupExists || status.baseSource === "StagedMod") {
+      actions.push({
+        label: "Reset to Vanilla",
+        disabled: anyBusy,
+        onClick: handleResetGameTweaks,
+      });
+    }
+    dom.tweaksDriftBanner.hidden = false;
+    dom.tweaksDriftBanner.replaceChildren(
+      buildBannerElement({
+        tone: "warn",
+        title: isVanillaDrift
+          ? "Live Data.mix was reset to vanilla externally"
+          : "Live Data.mix differs from expected launcher checksum",
+        text: isVanillaDrift
+          ? "Steam Verify or another tool restored vanilla Data.mix on disk. Re-apply your saved tweaks or clear the tweaks manifest with Reset to Vanilla."
+          : "Data.mix in the game folder was modified outside WRC 4 Launcher. Re-apply your tweaks over the base archive or restore vanilla.",
+        detail:
+          status.liveSha256 && status.expectedSha256
+            ? "Live: " +
+              status.liveSha256.slice(0, 16) +
+              "... | Expected: " +
+              status.expectedSha256.slice(0, 16) +
+              "..."
+            : null,
+        actions,
+      })
+    );
+    dom.tweaksShaBanner.hidden = true;
+    dom.tweaksShaBanner.replaceChildren();
+  } else if (hasGameDir && !envFailed && status && status.shaDataMixWarning) {
+    dom.tweaksDriftBanner.hidden = true;
+    dom.tweaksDriftBanner.replaceChildren();
+    dom.tweaksShaBanner.hidden = false;
+    dom.tweaksShaBanner.replaceChildren(
+      buildBannerElement({
+        tone: "info",
+        title: "One-time SHA_DATAMIX_MODIFIED menu notice",
+        text: "WRC 4 displays a dismissible SHA_DATAMIX_MODIFIED popup in the main menu whenever Data.mix differs from stock. Dismiss it once in-game; car physics and handling (DATA\\PHYSICS\\*) remain completely vanilla.",
+      })
+    );
+  } else {
+    dom.tweaksDriftBanner.hidden = true;
+    dom.tweaksDriftBanner.replaceChildren();
+    dom.tweaksShaBanner.hidden = true;
+    dom.tweaksShaBanner.replaceChildren();
+  }
+
+  if (envFailed) {
+    setBadge(dom.tweaksStateBadge, "Unavailable", "err");
+    dom.tweaksBaseSource.textContent = "Unavailable";
+    dom.tweaksActiveCount.textContent = "0";
+    dom.tweaksDeployMode.textContent = "Unavailable";
+    dom.tweaksLiveSha.textContent = "Unavailable";
+    dom.tweaksExpectedSha.textContent = "Unavailable";
+    dom.tweaksComposedPath.textContent = "Unavailable";
+    dom.tweaksManifestPath.textContent = "Unavailable";
+  } else if (!hasGameDir) {
+    setBadge(dom.tweaksStateBadge, "Requires game folder", "muted");
+    dom.tweaksBaseSource.textContent = "Select WRC 4 folder in Pre-Flight";
+    dom.tweaksActiveCount.textContent = "0";
+    dom.tweaksDeployMode.textContent = "None";
+    dom.tweaksLiveSha.textContent = "Unavailable";
+    dom.tweaksExpectedSha.textContent = "Unavailable";
+    dom.tweaksComposedPath.textContent = "Unavailable";
+    dom.tweaksManifestPath.textContent = "Unavailable";
+  } else if (!status) {
+    setBadge(
+      dom.tweaksStateBadge,
+      state.errors.gameTweaks ? "Unavailable (probe failed)" : "Checking...",
+      state.errors.gameTweaks ? "err" : "info"
+    );
+    dom.tweaksBaseSource.textContent = state.errors.gameTweaks ? "Unavailable" : "Checking...";
+    dom.tweaksActiveCount.textContent = "0";
+    dom.tweaksDeployMode.textContent = "None";
+    dom.tweaksLiveSha.textContent = "Unavailable";
+    dom.tweaksExpectedSha.textContent = "Unavailable";
+    dom.tweaksComposedPath.textContent = "Unavailable";
+    dom.tweaksManifestPath.textContent = "Unavailable";
+  } else {
+    const badgeMeta = formatTweaksLiveStateBadge(status);
+    setBadge(dom.tweaksStateBadge, badgeMeta.text, badgeMeta.tone);
+    dom.tweaksBaseSource.textContent = formatTweaksBaseSource(status.baseSource);
+    const activeCount = countActiveGameTweaks(status.appliedTweaks);
+    dom.tweaksActiveCount.textContent = String(activeCount);
+    dom.tweaksDeployMode.textContent = formatTweaksDeployMode(status.deployMode);
+    dom.tweaksLiveSha.textContent = status.liveSha256 || "Missing";
+    dom.tweaksExpectedSha.textContent = status.expectedSha256 || "None";
+    dom.tweaksComposedPath.textContent = status.composedPath || "Unavailable";
+    dom.tweaksManifestPath.textContent = status.manifestPath || "Unavailable";
+  }
+
+  const controlsDisabled = envFailed || !hasGameDir || !status || anyBusy;
+  const checkboxInputs = [
+    dom.tweakSkipIntro,
+    dom.tweakNoWaterDrops,
+    dom.tweakCleanCar,
+    dom.tweakNoBloom,
+    dom.tweakNoDof,
+    dom.tweakNoMotionBlur,
+    dom.tweakNoLensFlare,
+    dom.tweakNoVignetting,
+  ];
+  for (const input of checkboxInputs) {
+    input.disabled = controlsDisabled;
+  }
+  for (const radio of dom.tweakShadowRadios) {
+    radio.disabled = controlsDisabled;
+  }
+
+  if (dirty) {
+    setBadge(dom.tweaksDirtyPill, "Pending changes", "warn");
+  } else if (status && status.hasActiveTweaks) {
+    const n = countActiveGameTweaks(status.appliedTweaks);
+    setBadge(dom.tweaksDirtyPill, "Applied (" + n + ")", "ok");
+  } else {
+    setBadge(dom.tweaksDirtyPill, "Vanilla", "muted");
+  }
+
+  const canReset = Boolean(status && (status.hasActiveTweaks || isDrifted));
+  dom.btnApplyTweaks.disabled = controlsDisabled || (!dirty && !isDrifted);
+  dom.btnDiscardTweaks.disabled = controlsDisabled || !dirty;
+  dom.btnResetTweaks.disabled = controlsDisabled || !canReset;
+
+  setButtonText(
+    dom.btnApplyTweaks,
+    state.busy.gameTweaks && state.busy.gameTweaksAction === "apply"
+      ? "Patching Data.mix..."
+      : "Apply Tweaks"
+  );
+  setButtonText(
+    dom.btnResetTweaks,
+    state.busy.gameTweaks && state.busy.gameTweaksAction === "reset"
+      ? "Restoring..."
+      : "Reset to Vanilla"
+  );
+}
+
 function applyGraphicsProbeResult(gfxStatus) {
   state.graphics = gfxStatus;
   if (gfxStatus.dxvkConfig) {
@@ -1991,6 +2442,8 @@ async function initializeApp() {
   state.postLaunchBehavior = "KeepOpen";
   state.saveSnapshots = null;
   state.staging = null;
+  state.gameTweaks = null;
+  state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
   state.launchResult = null;
   state.pendingRestoreTarget = null;
   state.errors = {
@@ -2001,6 +2454,7 @@ async function initializeApp() {
     graphics: null,
     staging: null,
     saveSnapshots: null,
+    gameTweaks: null,
   };
   state.notices.global = null;
   state.notices.dir = null;
@@ -2012,8 +2466,10 @@ async function initializeApp() {
   state.notices.saveSnapshots = null;
   state.notices.launch = null;
   state.notices.staging = null;
+  state.notices.gameTweaks = null;
   syncConfigFormFromDraft();
   syncDxvkFormFromDraft();
+  syncGameTweaksFormFromDraft();
   renderAll();
 
   try {
@@ -2040,17 +2496,22 @@ async function initializeApp() {
     state.graphics = null;
     state.staging = null;
     state.asi = null;
+    state.gameTweaks = null;
+    state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
+    syncGameTweaksFormFromDraft();
   }
 
-  const [cfgRes, fwRes, cpuRes, saveSnapshotsRes, gfxRes, stgRes, asiRes] = await Promise.allSettled([
-    api.readConfigIni(),
-    api.queryFirewallStatus(),
-    api.probeCpuTopology(),
-    api.listSaveSnapshots(),
-    hasGameDir ? api.probeGraphicsStatus() : Promise.resolve(null),
-    hasGameDir ? api.getStagingStatus() : Promise.resolve(null),
-    hasGameDir ? api.getAsiStatus() : Promise.resolve(null),
-  ]);
+  const [cfgRes, fwRes, cpuRes, saveSnapshotsRes, gfxRes, stgRes, asiRes, twkRes] =
+    await Promise.allSettled([
+      api.readConfigIni(),
+      api.queryFirewallStatus(),
+      api.probeCpuTopology(),
+      api.listSaveSnapshots(),
+      hasGameDir ? api.probeGraphicsStatus() : Promise.resolve(null),
+      hasGameDir ? api.getStagingStatus() : Promise.resolve(null),
+      hasGameDir ? api.getAsiStatus() : Promise.resolve(null),
+      hasGameDir ? api.getGameTweaksStatus() : Promise.resolve(null),
+    ]);
 
   if (cfgRes.status === "fulfilled") {
     state.config = cfgRes.value;
@@ -2176,6 +2637,26 @@ async function initializeApp() {
         detail: err.detail,
       };
     }
+
+    if (twkRes.status === "fulfilled" && twkRes.value) {
+      state.gameTweaks = twkRes.value;
+      state.gameTweaksDraft = normalizeGameTweaksConfig(twkRes.value.appliedTweaks);
+      syncGameTweaksFormFromDraft();
+      state.errors.gameTweaks = null;
+      state.notices.gameTweaks = null;
+    } else if (twkRes.status === "rejected") {
+      const err = normalizeError(twkRes.reason);
+      state.gameTweaks = null;
+      state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
+      syncGameTweaksFormFromDraft();
+      state.errors.gameTweaks = err;
+      state.notices.gameTweaks = {
+        tone: "err",
+        title: "Game Tweaks probe failed (" + err.code + ")",
+        text: err.message,
+        detail: err.detail,
+      };
+    }
   }
 
   state.busy.init = false;
@@ -2214,12 +2695,16 @@ async function handleBrowseGameDir() {
     state.firewall = null;
     state.asi = null;
     state.staging = null;
+    state.gameTweaks = null;
+    state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
+    syncGameTweaksFormFromDraft();
     state.launchResult = null;
     state.errors.env = null;
     state.errors.graphics = null;
     state.errors.firewall = null;
     state.errors.asi = null;
     state.errors.staging = null;
+    state.errors.gameTweaks = null;
     state.pendingRestoreTarget = null;
     state.notices.dir = {
       tone: "ok",
@@ -2232,6 +2717,7 @@ async function handleBrowseGameDir() {
     state.notices.firewall = null;
     state.notices.asi = null;
     state.notices.staging = null;
+    state.notices.gameTweaks = null;
     state.notices.launch = null;
 
     if (needsConfigAndCpuRecovery) {
@@ -2241,11 +2727,12 @@ async function handleBrowseGameDir() {
       state.configReadOnlyDraft = Boolean(state.env.configIsReadOnly);
     }
 
-    const [gfxRes, fwRes, stgRes, asiRes, cfgRes, cpuRes] = await Promise.allSettled([
+    const [gfxRes, fwRes, stgRes, asiRes, twkRes, cfgRes, cpuRes] = await Promise.allSettled([
       api.probeGraphicsStatus(),
       api.queryFirewallStatus(),
       api.getStagingStatus(),
       api.getAsiStatus(),
+      api.getGameTweaksStatus(),
       needsConfigAndCpuRecovery ? api.readConfigIni() : Promise.resolve(null),
       needsConfigAndCpuRecovery ? api.probeCpuTopology() : Promise.resolve(null),
     ]);
@@ -2353,6 +2840,26 @@ async function handleBrowseGameDir() {
       state.notices.asi = {
         tone: "err",
         title: "ASI proxy probe failed (" + err.code + ")",
+        text: err.message,
+        detail: err.detail,
+      };
+    }
+
+    if (twkRes.status === "fulfilled") {
+      state.gameTweaks = twkRes.value;
+      state.gameTweaksDraft = normalizeGameTweaksConfig(twkRes.value.appliedTweaks);
+      syncGameTweaksFormFromDraft();
+      state.errors.gameTweaks = null;
+      state.notices.gameTweaks = null;
+    } else {
+      const err = normalizeError(twkRes.reason);
+      state.gameTweaks = null;
+      state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
+      syncGameTweaksFormFromDraft();
+      state.errors.gameTweaks = err;
+      state.notices.gameTweaks = {
+        tone: "err",
+        title: "Game Tweaks probe failed (" + err.code + ")",
         text: err.message,
         detail: err.detail,
       };
@@ -3465,6 +3972,16 @@ function handleStagingError(err, actionLabel) {
     revealNoticeSlot(dom.stagingNoticeSlot);
     return;
   }
+  if (err.code === "MIX_PATCH_FAILED") {
+    state.notices.staging = {
+      tone: "err",
+      title: "External Data.mix incompatible with active Game Tweaks",
+      text: "The selected Data.mix mod could not be patched with your active Game Tweaks, so no files were modified. Reset Game Tweaks to Vanilla first or choose a compatible Data.mix.",
+      detail: err.detail || err.message,
+    };
+    revealNoticeSlot(dom.stagingNoticeSlot);
+    return;
+  }
   if (err.code === "STAGING_CONFLICT" && /WRC4\.exe/i.test(err.message)) {
     state.notices.staging = {
       tone: "warn",
@@ -3535,12 +4052,23 @@ async function handleStageModFile(targetRelativePath) {
     const updated = await api.stageModFile(targetRelativePath, picked);
     state.staging = updated;
     state.errors.staging = null;
+
+    let tweaksNote = "";
+    if (targetRelativePath.toLowerCase() === "data.mix") {
+      const gt = await refreshGameTweaksStatusAfterDataMixChange();
+      if (gt && gt.hasActiveTweaks) {
+        tweaksNote = " Active Game Tweaks were re-composed onto the staged Data.mix.";
+      } else if (!gt) {
+        tweaksNote = " Could not refresh Game Tweaks status; check 05 Game Tweaks.";
+      }
+    }
+
     const entry = updated.entries.find((item) => item.relativePath === targetRelativePath);
     const modeNote = entry ? " (" + entry.deployMode + ")" : "";
     state.notices.staging = {
       tone: "ok",
       title: "Mod staged",
-      text: "Staged " + targetRelativePath + modeNote + " with vanilla backup preserved.",
+      text: "Staged " + targetRelativePath + modeNote + " with vanilla backup preserved." + tweaksNote,
       detail: null,
     };
   } catch (rawErr) {
@@ -3566,10 +4094,21 @@ async function handleRestoreVanilla(targetRelativePath) {
   try {
     state.staging = await api.restoreVanillaFile(targetRelativePath);
     state.errors.staging = null;
+
+    let tweaksNote = "";
+    if (targetRelativePath.toLowerCase() === "data.mix") {
+      const gt = await refreshGameTweaksStatusAfterDataMixChange();
+      if (gt && gt.hasActiveTweaks) {
+        tweaksNote = " Active Game Tweaks remain applied over vanilla Data.mix.";
+      } else if (!gt) {
+        tweaksNote = " Could not refresh Game Tweaks status; check 05 Game Tweaks.";
+      }
+    }
+
     state.notices.staging = {
       tone: "ok",
       title: "Vanilla file restored",
-      text: "Restored " + targetRelativePath + " from immutable vanilla backup.",
+      text: "Restored " + targetRelativePath + " from immutable vanilla backup." + tweaksNote,
       detail: null,
     };
   } catch (rawErr) {
@@ -3578,6 +4117,223 @@ async function handleRestoreVanilla(targetRelativePath) {
     state.busy.stagingTarget = null;
     renderAll();
     restoreStagingFocusIfLost(targetRelativePath);
+  }
+}
+
+function setGameTweaksErrorNotice(err, actionLabel) {
+  if (err.code === "GAME_RUNNING") {
+    state.notices.gameTweaks = {
+      tone: "warn",
+      title: "WRC 4 is running",
+      text: "Close WRC4.exe before patching or restoring Data.mix.",
+      detail: err.detail || err.message,
+    };
+    return;
+  }
+  if (err.code === "STAGING_VANILLA_MISMATCH") {
+    state.notices.gameTweaks = {
+      tone: "err",
+      title: "Vanilla Data.mix checksum mismatch",
+      text: "Data.mix does not match Steam Build 206910. Run Steam \"Verify integrity of game files\" for WRC 4 before applying tweaks.",
+      detail: err.detail || err.message,
+    };
+    return;
+  }
+  if (err.code === "MIX_PATCH_FAILED") {
+    state.notices.gameTweaks = {
+      tone: "err",
+      title: "Data.mix patch failed (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+    return;
+  }
+  state.notices.gameTweaks = {
+    tone: "err",
+    title: actionLabel + " (" + err.code + ")",
+    text: err.message,
+    detail: err.detail,
+  };
+}
+
+async function refreshGameTweaksStatusAfterDataMixChange() {
+  try {
+    const wasDirty = isGameTweaksDirty();
+    const gt = await api.getGameTweaksStatus();
+    state.gameTweaks = gt;
+    state.errors.gameTweaks = null;
+    state.notices.gameTweaks = null;
+    if (!wasDirty) {
+      state.gameTweaksDraft = normalizeGameTweaksConfig(gt.appliedTweaks);
+      syncGameTweaksFormFromDraft();
+    }
+    return gt;
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.gameTweaks = null;
+    state.errors.gameTweaks = err;
+    state.notices.gameTweaks = {
+      tone: "err",
+      title: "Game Tweaks probe failed (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+    return null;
+  }
+}
+
+async function refreshStagingStatusNonFatal() {
+  try {
+    state.staging = await api.getStagingStatus();
+    state.errors.staging = null;
+  } catch (rawErr) {
+    const err = normalizeError(rawErr);
+    state.staging = null;
+    state.errors.staging = err;
+    state.notices.staging = {
+      tone: "err",
+      title: "Mod staging probe failed (" + err.code + ")",
+      text: err.message,
+      detail: err.detail,
+    };
+  }
+}
+
+async function handleApplyGameTweaks(event, overrideTweaks) {
+  if (event && typeof event.preventDefault === "function") {
+    event.preventDefault();
+  }
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
+    return;
+  }
+
+  const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const tweaksToApply = overrideTweaks
+    ? normalizeGameTweaksConfig(overrideTweaks)
+    : readGameTweaksFromForm();
+
+  if (!overrideTweaks) {
+    state.gameTweaksDraft = cloneData(tweaksToApply);
+  }
+  state.busy.gameTweaks = true;
+  state.busy.gameTweaksAction = "apply";
+  state.notices.gameTweaks = null;
+  renderAll();
+
+  let shouldReveal = false;
+  try {
+    const status = await api.applyGameTweaks(tweaksToApply);
+    state.gameTweaks = status;
+    state.gameTweaksDraft = normalizeGameTweaksConfig(status.appliedTweaks);
+    syncGameTweaksFormFromDraft();
+    state.errors.gameTweaks = null;
+
+    await refreshStagingStatusNonFatal();
+
+    const activeCount = countActiveGameTweaks(status.appliedTweaks);
+    state.notices.gameTweaks = {
+      tone: "ok",
+      title: activeCount > 0 ? "Game Tweaks applied" : "Data.mix restored to base archive",
+      text:
+        activeCount > 0
+          ? "Patched " +
+            activeCount +
+            (activeCount === 1 ? " tweak" : " tweaks") +
+            " onto " +
+            (status.baseSource === "StagedMod" ? "staged Data.mix mod" : "vanilla Data.mix") +
+            " (" +
+            formatTweaksDeployMode(status.deployMode) +
+            ")."
+          : "All tweaks are off; live Data.mix matches the unpatched base archive.",
+      detail: null,
+    };
+  } catch (rawErr) {
+    setGameTweaksErrorNotice(normalizeError(rawErr), "Could not apply Game Tweaks");
+    shouldReveal = true;
+  } finally {
+    state.busy.gameTweaks = false;
+    state.busy.gameTweaksAction = null;
+    renderAll();
+    if (shouldReveal) {
+      revealNoticeSlot(dom.tweaksNoticeSlot);
+    }
+    restoreFocusIfLost(triggerEl || dom.btnApplyTweaks);
+  }
+}
+
+function handleDiscardGameTweaks() {
+  if (hasAnyBusyOperation()) {
+    return;
+  }
+  state.gameTweaksDraft = state.gameTweaks
+    ? normalizeGameTweaksConfig(state.gameTweaks.appliedTweaks)
+    : cloneData(DEFAULT_GAME_TWEAKS);
+  syncGameTweaksFormFromDraft();
+  state.notices.gameTweaks = {
+    tone: "info",
+    title: "Unsaved tweak edits discarded",
+    text: "Restored controls to the currently applied Game Tweaks state.",
+    detail: null,
+  };
+  renderAll();
+}
+
+async function handleResetGameTweaks() {
+  if (hasAnyBusyOperation() || !state.env || !state.env.gameDir) {
+    return;
+  }
+
+  const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const hasStagedMod = Boolean(state.gameTweaks && state.gameTweaks.baseSource === "StagedMod");
+  const confirmed = await openConfirmDialog({
+    title: "Reset Game Tweaks to Vanilla?",
+    description: hasStagedMod
+      ? "Removes all Game Tweaks and deletes the composed archive. Your staged external Data.mix mod from 04 Mod Staging will remain active without launcher tweaks."
+      : "Removes all Game Tweaks, deletes the composed archive, and restores pure vanilla Data.mix from backup.",
+    confirmLabel: "Reset to Vanilla",
+    cancelLabel: "Keep current",
+    danger: true,
+    returnFocusTo: triggerEl,
+  });
+  if (!confirmed) {
+    return;
+  }
+
+  state.busy.gameTweaks = true;
+  state.busy.gameTweaksAction = "reset";
+  state.notices.gameTweaks = null;
+  renderAll();
+
+  let shouldReveal = false;
+  try {
+    const status = await api.resetGameTweaks();
+    state.gameTweaks = status;
+    state.gameTweaksDraft = normalizeGameTweaksConfig(status.appliedTweaks);
+    syncGameTweaksFormFromDraft();
+    state.errors.gameTweaks = null;
+
+    await refreshStagingStatusNonFatal();
+
+    state.notices.gameTweaks = {
+      tone: "ok",
+      title: "Game Tweaks reset",
+      text:
+        status.baseSource === "StagedMod"
+          ? "Removed launcher tweaks; live Data.mix now matches your staged external Data.mix mod."
+          : "Restored pure vanilla Data.mix and removed launcher tweak artifacts.",
+      detail: null,
+    };
+  } catch (rawErr) {
+    setGameTweaksErrorNotice(normalizeError(rawErr), "Could not reset Game Tweaks");
+    shouldReveal = true;
+  } finally {
+    state.busy.gameTweaks = false;
+    state.busy.gameTweaksAction = null;
+    renderAll();
+    if (shouldReveal) {
+      revealNoticeSlot(dom.tweaksNoticeSlot);
+    }
+    restoreFocusIfLost(triggerEl || dom.btnResetTweaks);
   }
 }
 
@@ -3659,6 +4415,27 @@ function bindEvents() {
       renderStagingView();
     });
   }
+
+  const onTweakDraftChange = () => {
+    state.gameTweaksDraft = readGameTweaksFromForm();
+    renderGameTweaksView();
+  };
+  for (const input of [
+    dom.tweakSkipIntro,
+    dom.tweakNoWaterDrops,
+    dom.tweakCleanCar,
+    dom.tweakNoBloom,
+    dom.tweakNoDof,
+    dom.tweakNoMotionBlur,
+    dom.tweakNoLensFlare,
+    dom.tweakNoVignetting,
+    ...dom.tweakShadowRadios,
+  ]) {
+    input.addEventListener("change", onTweakDraftChange);
+  }
+  dom.tweaksForm.addEventListener("submit", handleApplyGameTweaks);
+  dom.btnDiscardTweaks.addEventListener("click", handleDiscardGameTweaks);
+  dom.btnResetTweaks.addEventListener("click", handleResetGameTweaks);
 }
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -3667,6 +4444,7 @@ document.addEventListener("DOMContentLoaded", () => {
   switchView("preflight");
   syncConfigFormFromDraft();
   syncDxvkFormFromDraft();
+  syncGameTweaksFormFromDraft();
   renderAll();
   initializeApp();
 });

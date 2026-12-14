@@ -63,6 +63,11 @@
             <span class="nav-num mono tabular-nums" aria-hidden="true">04</span>
             <span class="nav-label">Mod Staging</span>
           </button>
+          <button type="button" class="nav-item" data-nav="tweaks">
+            <span class="nav-num mono tabular-nums" aria-hidden="true">05</span>
+            <span class="nav-label">Game Tweaks</span>
+            <span id="nav-tweaks-dirty-dot" class="nav-dirty-dot" hidden aria-hidden="true"></span>
+          </button>
         </nav>
       </aside>
 
@@ -693,6 +698,184 @@
                 </table>
                 <p id="staging-empty-state" class="empty-state" hidden></p>
               </div>
+            </div>
+
+            <!-- View 5: Game Tweaks -->
+            <div class="view-panel tweaks-view" data-view="tweaks" hidden>
+              <div id="tweaks-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
+              <div id="tweaks-drift-banner" class="banner-slot" hidden></div>
+              <div id="tweaks-sha-banner" class="banner-slot" hidden></div>
+
+              <section class="panel-section tweaks-summary-section">
+                <div class="section-header">
+                  <h2>Data.mix composition</h2>
+                  <span id="tweaks-state-badge" class="badge badge-info">Pending</span>
+                </div>
+                <dl class="kv-grid">
+                  <div class="kv-row">
+                    <dt>Base archive</dt>
+                    <dd><span id="tweaks-base-source">Detecting...</span></dd>
+                  </div>
+                  <div class="kv-row">
+                    <dt>Active tweaks</dt>
+                    <dd><span id="tweaks-active-count" class="tabular-nums">0</span></dd>
+                  </div>
+                </dl>
+                <p class="caption-text">
+                  Patches verified <code class="mono">DATA\*.BML</code> configuration nodes only; car physics (<code class="mono">DATA\PHYSICS\*</code>) remain untouched.
+                </p>
+              </section>
+
+              <form id="tweaks-form" novalidate>
+                <section class="panel-section">
+                  <div class="section-header">
+                    <h2>Startup &amp; Visual Polish</h2>
+                  </div>
+                  <div class="tweaks-toggle-list">
+                    <div class="tweak-option">
+                      <label class="checkbox-row" for="tweak-skip-intro">
+                        <input type="checkbox" id="tweak-skip-intro" name="skipIntro" aria-describedby="tweak-skip-intro-hint" />
+                        <span>Skip intro &amp; legal splash</span>
+                      </label>
+                      <span class="field-hint" id="tweak-skip-intro-hint">Skips startup logos and goes straight to the main menu.</span>
+                    </div>
+                    <div class="tweak-option">
+                      <label class="checkbox-row" for="tweak-no-waterdrops">
+                        <input type="checkbox" id="tweak-no-waterdrops" name="disableWaterDrops" aria-describedby="tweak-no-waterdrops-hint" />
+                        <span>Disable windshield &amp; camera water drops</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-waterdrops-hint">Omits WaterDrops and WaterDropsCockpit droplet passes.</span>
+                    </div>
+                    <div class="tweak-option">
+                      <label class="checkbox-row" for="tweak-clean-car">
+                        <input type="checkbox" id="tweak-clean-car" name="cleanCar" aria-describedby="tweak-clean-car-hint" />
+                        <span>Clean car (disable body dirt)</span>
+                      </label>
+                      <span class="field-hint" id="tweak-clean-car-hint">Prevents mud and dust buildup on car bodywork during stages.</span>
+                    </div>
+                  </div>
+                </section>
+
+                <section class="panel-section">
+                  <div class="section-header">
+                    <h2>Post-Processing &amp; Shadows</h2>
+                  </div>
+                  <div class="tweaks-postfx-grid">
+                    <div class="tweak-option">
+                      <label class="checkbox-row" for="tweak-no-bloom">
+                        <input type="checkbox" id="tweak-no-bloom" name="disableBloom" aria-describedby="tweak-no-bloom-hint" />
+                        <span>Disable Bloom</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-bloom-hint">Also disables dynamic auto-exposure (falls back cleanly to static CLUT lighting).</span>
+                    </div>
+                    <div class="tweak-option">
+                      <label class="checkbox-row" for="tweak-no-dof">
+                        <input type="checkbox" id="tweak-no-dof" name="disableDof" aria-describedby="tweak-no-dof-hint" />
+                        <span>Disable Depth of Field</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-dof-hint">Removes camera blur pass during races and replays.</span>
+                    </div>
+                    <div class="tweak-option">
+                      <label class="checkbox-row" for="tweak-no-motion-blur">
+                        <input type="checkbox" id="tweak-no-motion-blur" name="disableMotionBlur" aria-describedby="tweak-no-motion-blur-hint" />
+                        <span>Disable Motion Blur</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-motion-blur-hint">Removes speed motion blur for a sharper image in motion.</span>
+                    </div>
+                    <div class="tweak-option">
+                      <label class="checkbox-row" for="tweak-no-lens-flare">
+                        <input type="checkbox" id="tweak-no-lens-flare" name="disableLensFlare" aria-describedby="tweak-no-lens-flare-hint" />
+                        <span>Disable Lens Flare</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-lens-flare-hint">Removes sun glare and lens flare sprites.</span>
+                    </div>
+                    <div class="tweak-option">
+                      <label class="checkbox-row" for="tweak-no-vignetting">
+                        <input type="checkbox" id="tweak-no-vignetting" name="disableVignetting" aria-describedby="tweak-no-vignetting-hint" />
+                        <span>Disable Vignetting</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-vignetting-hint">Removes darkened screen edge vignette.</span>
+                    </div>
+                  </div>
+
+                  <fieldset class="segmented-fieldset" id="tweak-shadow-fieldset" aria-describedby="tweak-shadow-hint">
+                    <legend class="segmented-legend">Dynamic shadow quality</legend>
+                    <div class="segmented-group">
+                      <label class="segmented-option" for="tweak-shadow-off">
+                        <input type="radio" id="tweak-shadow-off" name="tweakShadowQuality" value="Off" class="sr-only" />
+                        <span>Off</span>
+                      </label>
+                      <label class="segmented-option" for="tweak-shadow-low">
+                        <input type="radio" id="tweak-shadow-low" name="tweakShadowQuality" value="Low" class="sr-only" />
+                        <span>Low</span>
+                      </label>
+                      <label class="segmented-option" for="tweak-shadow-stock">
+                        <input type="radio" id="tweak-shadow-stock" name="tweakShadowQuality" value="Stock" class="sr-only" checked />
+                        <span>Stock</span>
+                      </label>
+                      <label class="segmented-option" for="tweak-shadow-high">
+                        <input type="radio" id="tweak-shadow-high" name="tweakShadowQuality" value="High" class="sr-only" />
+                        <span>High</span>
+                      </label>
+                    </div>
+                    <p id="tweak-shadow-hint" class="field-hint">
+                      Off disables dynamic car/object shadows only; baked track lightmaps remain. Low = 896×448, Stock = 1792×896, High = 2048×1024.
+                    </p>
+                  </fieldset>
+                </section>
+
+                <details id="tweaks-details" class="tweaks-details">
+                  <summary class="tweaks-details-summary">Technical telemetry (patched .BML paths &amp; SHA-256)</summary>
+                  <div class="tweaks-details-body">
+                    <dl class="kv-grid">
+                      <div class="kv-row">
+                        <dt>Allowed .BML files</dt>
+                        <dd>
+                          <span class="mono path-text">
+                            DATA\FSM\INITPHASE.BML, DATA\RENDERPIPELINE_GAMEWORLD.BML, DATA\RENDERTARGETCONFIGURATION.BML, DATA\DIRTPROPERTIES.BML (DATA\PHYSICS\* untouched)
+                          </span>
+                        </dd>
+                      </div>
+                      <div class="kv-row">
+                        <dt>Deploy mode</dt>
+                        <dd><span id="tweaks-deploy-mode">None</span></dd>
+                      </div>
+                      <div class="kv-row">
+                        <dt>Live Data.mix SHA-256</dt>
+                        <dd><span id="tweaks-live-sha" class="mono path-text">Unavailable</span></dd>
+                      </div>
+                      <div class="kv-row">
+                        <dt>Expected SHA-256</dt>
+                        <dd><span id="tweaks-expected-sha" class="mono path-text">Unavailable</span></dd>
+                      </div>
+                      <div class="kv-row">
+                        <dt>Composed archive</dt>
+                        <dd><span id="tweaks-composed-path" class="mono path-text">Unavailable</span></dd>
+                      </div>
+                      <div class="kv-row">
+                        <dt>Manifest</dt>
+                        <dd><span id="tweaks-manifest-path" class="mono path-text">Unavailable</span></dd>
+                      </div>
+                    </dl>
+                  </div>
+                </details>
+
+                <div class="tweaks-action-bar">
+                  <span id="tweaks-dirty-pill" class="badge badge-muted" role="status" aria-live="polite">Vanilla</span>
+                  <div class="tweaks-action-buttons">
+                    <button type="submit" class="btn btn-primary" id="btn-apply-tweaks">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-save"></use></svg>
+                      <span class="btn-label">Apply Tweaks</span>
+                    </button>
+                    <button type="button" class="btn btn-secondary" id="btn-discard-tweaks">
+                      <span class="btn-label">Discard edits</span>
+                    </button>
+                    <button type="button" class="btn btn-secondary" id="btn-reset-tweaks">
+                      <span class="btn-label">Reset to Vanilla</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
             </div>
           </div>
         </div>

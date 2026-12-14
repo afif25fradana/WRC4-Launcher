@@ -2,7 +2,7 @@
 
 WRC4-Launcher is licensed under the [MIT License](LICENSE).
 
-This document lists the third-party Rust crates resolved from `Cargo.lock` for target `x86_64-pc-windows-msvc` (276 external crates total: 259 runtime, 17 build-only).
+This document lists the third-party Rust crates resolved from `Cargo.lock` for target `x86_64-pc-windows-msvc` (277 external crates total: 260 runtime, 17 build-only).
 
 ## MPL-2.0 Runtime Dependencies (Source-Availability Notice)
 
@@ -101,7 +101,7 @@ the following restrictions:
 
 Several crates (`adler2`, `aho-corasick`, `byteorder`, `dunce`, `jiff*`, `memchr`, `same-file`, `walkdir`, `winapi-util`) offer `Unlicense`, `0BSD`, `CC0-1.0`, or `MIT-0` as alternatives alongside `MIT` or `Apache-2.0`.
 
-## Complete Dependency Inventory (276 Crates)
+## Complete Dependency Inventory (277 Crates)
 
 | Crate | Version | Scope | SPDX License | Repository | Authors |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -273,6 +273,7 @@ Several crates (`adler2`, `aho-corasick`, `byteorder`, `dunce`, `jiff*`, `memchr
 | `serialize-to-javascript` | `0.1.2` | runtime | `MIT OR Apache-2.0` | https://github.com/chippers/serialize-to-javascript | Chip Reed <chip@chip.sh> |
 | `serialize-to-javascript-impl` | `0.1.2` | runtime | `MIT OR Apache-2.0` | https://github.com/chippers/serialize-to-javascript | Chip Reed <chip@chip.sh> |
 | `servo_arc` | `0.5.0` | runtime | `MIT OR Apache-2.0` | https://github.com/servo/stylo | The Servo Project Developers |
+| `sha1` | `0.11.0` | runtime | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes | RustCrypto Developers |
 | `sha2` | `0.11.3` | runtime | `MIT OR Apache-2.0` | https://github.com/RustCrypto/hashes | RustCrypto Developers |
 | `shlex` | `2.0.1` | build | `MIT OR Apache-2.0` | https://github.com/comex/rust-shlex | comex <comexk@gmail.com>; Fenhl <fenhl@fenhl.net>; Adrian Taylor <adetaylor@chromium.org>; Alex Touchet <alextouchet@outlook.com>; Daniel Parks <dp+git@oxidized.org>; Garrett Berg <googberg@gmail.com> |
 | `simd-adler32` | `0.3.10` | runtime | `MIT` | https://github.com/mcountryman/simd-adler32 | Marvin Countryman <me@maar.vin> |

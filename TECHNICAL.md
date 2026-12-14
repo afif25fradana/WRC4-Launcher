@@ -34,7 +34,7 @@ Implementation reference for `WRC4-Launcher` (`v0.2.0`). Cargo and Tauri manifes
 
 ## 2. IPC Surface, Trust Boundaries & Frontend State Machine
 
-### 28 Registered Tauri Commands (`src-tauri/src/lib.rs`)
+### 31 Registered Tauri Commands (`src-tauri/src/lib.rs`)
 
 All commands execute blocking filesystem, network, Win32, or COM work inside `run_blocking` (`tauri::async_runtime::spawn_blocking`) and map thread panics to `ErrorCode::Win32ApiError`:
 
@@ -64,14 +64,17 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 | Mod Staging | `get_staging_status` | `StagingStatus` |
 | | `stage_mod_file(target_relative_path, mod_source_path)` | `StagingStatus` |
 | | `restore_vanilla_file(target_relative_path)` | `StagingStatus` |
+| Game Tweaks | `get_game_tweaks_status` | `GameTweaksStatus` |
+| | `apply_game_tweaks(tweaks)` | `GameTweaksStatus` |
+| | `reset_game_tweaks` | `GameTweaksStatus` |
 | ASI Proxy | `get_asi_status` | `AsiStatus` |
 | | `deploy_asi_proxy(replace_existing)` | `AsiStatus` |
 | | `set_skip_stock_dialog(enabled)` | `bool` |
 | | `remove_asi_proxy(confirm_unknown)` | `AsiStatus` |
 
-- **DTO & settings serialization (`dto.rs`, `settings.rs`)**: All DTO structs use `#[serde(rename_all = "camelCase")]`; enums serialize in `PascalCase` (`ActiveWrapper::Dxvk { version }` is externally tagged). Persistent preferences live in `%APPDATA%\WRC4-Launcher\settings.json` (`SETTINGS_SCHEMA_VERSION = 1`), including `selectedGpu`, `dxvkHud`, `postLaunchBehavior` (`PostLaunchBehavior::KeepOpen | Minimize | Close`, default `KeepOpen`), and `lastDxvkSettings.samplerAnisotropy` (default `-1`) with `#[serde(default)]` backward compatibility for earlier `settings.json` files, plus automatic recovery that moves unreadable or mismatched schema files to `settings.json.corrupt` when setting a manual game directory.
-- **25 `ErrorCode` variants (`error.rs`)**: Serialized as `SCREAMING_SNAKE_CASE` inside `ErrorPayload { code, message, detail, recoverable }`:
-  `GAME_NOT_FOUND`, `INVALID_GAME_DIR`, `CONFIG_NOT_FOUND`, `CONFIG_PARSE_FAILED`, `CONFIG_WRITE_FAILED`, `NETWORK_FAILED`, `HASH_MISMATCH`, `ARCHIVE_INVALID`, `WRAPPER_CONFLICT`, `VULKAN_UNAVAILABLE`, `VULKAN_PROBE_FAILED`, `FIREWALL_ACCESS_DENIED`, `FIREWALL_ELEVATION_CANCELLED`, `FIREWALL_UPDATE_FAILED`, `STEAM_NOT_RUNNING`, `STAGING_VANILLA_MISMATCH`, `STAGING_CONFLICT`, `STAGING_IO_FAILED`, `GAME_RUNNING`, `WIN32_API_ERROR`, `NOT_FOUND`, `ASI_CONFLICT`, `ASI_UNAVAILABLE`, `SAVE_SNAPSHOT_INVALID`, `SAVE_SNAPSHOT_IO_FAILED`.
+- **DTO & settings serialization (`dto.rs`, `settings.rs`)**: All DTO structs use `#[serde(rename_all = "camelCase")]`; enums serialize in `PascalCase` (`ActiveWrapper::Dxvk { version }` is externally tagged). Persistent preferences live in `%APPDATA%\WRC4-Launcher\settings.json` (`SETTINGS_SCHEMA_VERSION = 1`), including `selectedGpu`, `dxvkHud`, `postLaunchBehavior` (`PostLaunchBehavior::KeepOpen | Minimize | Close`, default `KeepOpen`), `lastDxvkSettings.samplerAnisotropy` (default `-1`), and `lastGameTweaks` (`GameTweaksConfig`, default all `false` / `ShadowQualityPreset::Stock`) with `#[serde(default)]` backward compatibility for earlier `settings.json` files, plus automatic recovery that moves unreadable or mismatched schema files to `settings.json.corrupt` when setting a manual game directory.
+- **26 `ErrorCode` variants (`error.rs`)**: Serialized as `SCREAMING_SNAKE_CASE` inside `ErrorPayload { code, message, detail, recoverable }`:
+  `GAME_NOT_FOUND`, `INVALID_GAME_DIR`, `CONFIG_NOT_FOUND`, `CONFIG_PARSE_FAILED`, `CONFIG_WRITE_FAILED`, `NETWORK_FAILED`, `HASH_MISMATCH`, `ARCHIVE_INVALID`, `WRAPPER_CONFLICT`, `VULKAN_UNAVAILABLE`, `VULKAN_PROBE_FAILED`, `FIREWALL_ACCESS_DENIED`, `FIREWALL_ELEVATION_CANCELLED`, `FIREWALL_UPDATE_FAILED`, `STEAM_NOT_RUNNING`, `STAGING_VANILLA_MISMATCH`, `STAGING_CONFLICT`, `STAGING_IO_FAILED`, `MIX_PATCH_FAILED`, `GAME_RUNNING`, `WIN32_API_ERROR`, `NOT_FOUND`, `ASI_CONFLICT`, `ASI_UNAVAILABLE`, `SAVE_SNAPSHOT_INVALID`, `SAVE_SNAPSHOT_IO_FAILED`.
 
 ### `AppState` Path Pinning & Path Validation (`lib.rs`)
 
@@ -85,7 +88,7 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 - **CSP**: `default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 - **Capabilities**: `capabilities/default.json` grants `"main"` window strictly `["core:default", "dialog:allow-open"]`.
 - **DOM & cloning**: `src/main.js` renders all dynamic content using `document.createElement`, `node.textContent`, and `replaceChildren` (zero `innerHTML`, `insertAdjacentHTML`, `outerHTML`, or `eval`), and clones draft state (`DEFAULT_WRC4_CONFIG`, `DEFAULT_DXVK_SETTINGS`, `configDraft`, `dxvkDraft`) via `structuredClone`.
-- **Async lock state machine (`state.busy` / `hasAnyBusyOperation()`)**: Tracks `init`, `dirPick`, `filePicker`, `configSave`, `dxvkInstall`, `dxvkConfSave`, `graphicsPrefs`, `openTarget`, `dgVoodooImport`, `wrapperRemove`, `firewall` (+ `firewallAction`), `asi`, `postLaunch`, `saveSnapshot`, `launch`, and `stagingTarget`. Every mutating/picker handler checks `hasAnyBusyOperation()` at entry and disables navigation-dependent controls while busy. In `handleStageModFile`, transitioning `filePicker = false` to `stagingTarget = targetRelativePath` happens synchronously with no intervening `await`.
+- **Async lock state machine (`state.busy` / `hasAnyBusyOperation()`)**: Tracks `init`, `dirPick`, `filePicker`, `configSave`, `dxvkInstall`, `dxvkConfSave`, `graphicsPrefs`, `openTarget`, `dgVoodooImport`, `wrapperRemove`, `firewall` (+ `firewallAction`), `asi`, `postLaunch`, `saveSnapshot`, `launch`, `gameTweaks` (+ `gameTweaksAction`), and `stagingTarget`. Every mutating/picker handler checks `hasAnyBusyOperation()` at entry and disables navigation-dependent controls while busy. In `handleStageModFile`, transitioning `filePicker = false` to `stagingTarget = targetRelativePath` happens synchronously with no intervening `await`.
 - **Accessibility**: `#view-title` uses `tabindex="-1"` for programmatic focus on tab transitions, data tables include `<caption class="sr-only">`, row actions have target-specific `aria-label` attributes, `<dialog id="confirm-dialog">` saves/restores `returnFocusTo`, and `src/styles.css` gates animations under `@media (prefers-reduced-motion: no-preference)` and supports `@media (forced-colors: active)`.
 
 ---
@@ -193,7 +196,20 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 
 ---
 
-## 8. Local Build, Lint, Test & Release Workflows
+## 8. Native `.MIX` / `.BML` Patcher & 3-Layer Composition (`src-tauri/src/mix/`, `src-tauri/src/game_tweaks.rs`)
+
+- **`.MIX` v1 codec (`mix/mod.rs`)**: Pure-Rust parser and serializer for Milestone `.MIX` v1 archives (`ver=1, file_count, table_off, flags=1` 32-byte header, 32-byte-aligned entry payloads with raw RFC 1951 deflate via `flate2`, 32-byte-aligned XOR-obfuscated TOC, and 20-byte LE-word SHA-1 tail via `sha1`). Enforces bounded decoding (`MAX_MIX_ARCHIVE_BYTES = 32 MiB`, `MAX_DECOMPRESSED_ENTRY_BYTES = 16 MiB`) and rejects tampered tails or out-of-bounds offsets with `ErrorCode::MixPatchFailed`.
+- **`.BML` binary XML codec (`mix/bml.rs`)**: Parses and serializes `.BML` documents (`12`-byte header, `36`-byte node headers, `align4` UTF-16LE NUL-terminated string length prefixes, `MAX_BML_DEPTH = 64`, `MAX_BML_NODES = 200_000`) with byte-exact round-trip fidelity.
+- **4-file `.BML` allowlist & engine invariants (`game_tweaks.rs`)**: Only patches `DATA\FSM\INITPHASE.BML`, `DATA\RENDERPIPELINE_GAMEWORLD.BML`, `DATA\RENDERTARGETCONFIGURATION.BML`, and `DATA\DIRTPROPERTIES.BML` (never `DATA\PHYSICS\*`). Post-patch assertions verify that `Shadow`, `LowResShadow`, and `WindshieldDropsAndDirt` keep `Enabled="true"` in `RENDERTARGETCONFIGURATION.BML` and that `<Scene>` containers (`Race`, `WaterDrop`, `Shadowmap`, `ShadowMapLowRes`) remain present in `RENDERPIPELINE_GAMEWORLD.BML`.
+- **3-layer `reconcile_data_mix` pipeline**:
+  1. **Layer 0**: Immutable `_wrc4_launcher\vanilla_backup\Data.mix.vanilla` (verified against Steam Build `206910` SHA-256).
+  2. **Layer 1 (`04 Mod Staging`)**: Optional external `Data.mix` mod in `_wrc4_launcher\staging\Data.mix` (`staging_manifest.json`). Staging an external `Data.mix` while tweaks are active pre-validates `.MIX`/`.BML` compatibility in memory before mutating disk state (`ErrorCode::MixPatchFailed` on incompatible mods).
+  3. **Layer 2 (`05 Game Tweaks`)**: Composed output in `_wrc4_launcher\tweaks\Data.mix.composed`, tracked by `_wrc4_launcher\tweaks_manifest.json` (`schemaVersion: 1`) and deployed atomically (`Hardlink` with `Copy` fallback). Live SHA-256 checks classify `<game_dir>\Data.mix` as `Vanilla`, `Tweaked`, `StagedModOnly`, `DriftedResetToVanilla`, or `DriftedUnknownExternal`.
+- **`SHA_DATAMIX_MODIFIED` policy**: Uses pure `.MIX` patching without inline `WRC4.exe` memory hooks; when `Data.mix` differs from stock, the launcher surfaces an informational notice explaining the one-time dismissible in-game menu popup.
+
+---
+
+## 9. Local Build, Lint, Test & Release Workflows
 
 ### CI Checks (`.github/workflows/ci.yml`, `windows-latest`, `pwsh`)
 
