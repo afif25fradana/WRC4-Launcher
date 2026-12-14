@@ -287,6 +287,86 @@ pub struct SaveSnapshotStatus {
     pub snapshots: Vec<SaveSnapshotInfo>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ShadowQualityPreset {
+    Off,
+    Low,
+    #[default]
+    Stock,
+    High,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct GameTweaksConfig {
+    pub skip_intro: bool,
+    pub disable_bloom: bool,
+    pub disable_dof: bool,
+    pub disable_motion_blur: bool,
+    pub disable_lens_flare: bool,
+    pub disable_vignetting: bool,
+    pub shadow_quality: ShadowQualityPreset,
+    pub disable_water_drops: bool,
+    pub clean_car: bool,
+}
+
+impl GameTweaksConfig {
+    pub fn is_vanilla(&self) -> bool {
+        !self.skip_intro
+            && !self.disable_bloom
+            && !self.disable_dof
+            && !self.disable_motion_blur
+            && !self.disable_lens_flare
+            && !self.disable_vignetting
+            && self.shadow_quality == ShadowQualityPreset::Stock
+            && !self.disable_water_drops
+            && !self.clean_car
+    }
+
+    pub fn active_count(&self) -> usize {
+        usize::from(self.skip_intro)
+            + usize::from(self.disable_bloom)
+            + usize::from(self.disable_dof)
+            + usize::from(self.disable_motion_blur)
+            + usize::from(self.disable_lens_flare)
+            + usize::from(self.disable_vignetting)
+            + usize::from(self.shadow_quality != ShadowQualityPreset::Stock)
+            + usize::from(self.disable_water_drops)
+            + usize::from(self.clean_car)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DataMixBaseSource {
+    Vanilla,
+    StagedMod,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DataMixLiveState {
+    Vanilla,
+    Tweaked,
+    StagedModOnly,
+    DriftedResetToVanilla,
+    DriftedUnknownExternal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameTweaksStatus {
+    pub applied_tweaks: GameTweaksConfig,
+    pub has_active_tweaks: bool,
+    pub base_source: DataMixBaseSource,
+    pub live_state: DataMixLiveState,
+    pub live_sha256: Option<String>,
+    pub expected_sha256: Option<String>,
+    pub deploy_mode: Option<DeployMode>,
+    pub vanilla_backup_exists: bool,
+    pub composed_path: String,
+    pub manifest_path: String,
+    pub sha_data_mix_warning: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -632,5 +712,96 @@ mod tests {
                 }]
             })
         );
+
+        let tweaks_status = GameTweaksStatus {
+            applied_tweaks: GameTweaksConfig {
+                skip_intro: true,
+                shadow_quality: ShadowQualityPreset::Off,
+                clean_car: true,
+                ..GameTweaksConfig::default()
+            },
+            has_active_tweaks: true,
+            base_source: DataMixBaseSource::StagedMod,
+            live_state: DataMixLiveState::Tweaked,
+            live_sha256: Some("aaaa".to_string()),
+            expected_sha256: Some("aaaa".to_string()),
+            deploy_mode: Some(DeployMode::Hardlink),
+            vanilla_backup_exists: true,
+            composed_path: r"C:\Games\WRC 4\_wrc4_launcher\tweaks\Data.mix.composed".to_string(),
+            manifest_path: r"C:\Games\WRC 4\_wrc4_launcher\tweaks_manifest.json".to_string(),
+            sha_data_mix_warning: true,
+        };
+        assert_eq!(
+            serde_json::to_value(tweaks_status).expect("serialize GameTweaksStatus"),
+            json!({
+                "appliedTweaks": {
+                    "skipIntro": true,
+                    "disableBloom": false,
+                    "disableDof": false,
+                    "disableMotionBlur": false,
+                    "disableLensFlare": false,
+                    "disableVignetting": false,
+                    "shadowQuality": "Off",
+                    "disableWaterDrops": false,
+                    "cleanCar": true
+                },
+                "hasActiveTweaks": true,
+                "baseSource": "StagedMod",
+                "liveState": "Tweaked",
+                "liveSha256": "aaaa",
+                "expectedSha256": "aaaa",
+                "deployMode": "Hardlink",
+                "vanillaBackupExists": true,
+                "composedPath": r"C:\Games\WRC 4\_wrc4_launcher\tweaks\Data.mix.composed",
+                "manifestPath": r"C:\Games\WRC 4\_wrc4_launcher\tweaks_manifest.json",
+                "shaDataMixWarning": true
+            })
+        );
+    }
+
+    #[test]
+    fn game_tweaks_config_defaults_and_partial_deserialization() {
+        let def = GameTweaksConfig::default();
+        assert!(def.is_vanilla());
+        assert_eq!(def.active_count(), 0);
+        assert_eq!(def.shadow_quality, ShadowQualityPreset::Stock);
+
+        let partial: GameTweaksConfig = serde_json::from_str(r#"{"skipIntro":true}"#)
+            .expect("deserialize partial GameTweaksConfig");
+        assert!(!partial.is_vanilla());
+        assert_eq!(partial.active_count(), 1);
+        assert_eq!(partial.shadow_quality, ShadowQualityPreset::Stock);
+        assert!(!partial.disable_bloom);
+
+        for (preset, expected) in [
+            (ShadowQualityPreset::Off, "Off"),
+            (ShadowQualityPreset::Low, "Low"),
+            (ShadowQualityPreset::Stock, "Stock"),
+            (ShadowQualityPreset::High, "High"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(preset).expect("preset"),
+                json!(expected)
+            );
+        }
+
+        for (state, expected) in [
+            (DataMixLiveState::Vanilla, "Vanilla"),
+            (DataMixLiveState::Tweaked, "Tweaked"),
+            (DataMixLiveState::StagedModOnly, "StagedModOnly"),
+            (
+                DataMixLiveState::DriftedResetToVanilla,
+                "DriftedResetToVanilla",
+            ),
+            (
+                DataMixLiveState::DriftedUnknownExternal,
+                "DriftedUnknownExternal",
+            ),
+        ] {
+            assert_eq!(
+                serde_json::to_value(state).expect("liveState"),
+                json!(expected)
+            );
+        }
     }
 }

@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::dto::{AffinityMode, DxvkHudPreset, DxvkSettings, PostLaunchBehavior, SelectedGpu};
+use crate::dto::{
+    AffinityMode, DxvkHudPreset, DxvkSettings, GameTweaksConfig, PostLaunchBehavior, SelectedGpu,
+};
 use crate::error::{ErrorCode, LauncherError};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
@@ -27,6 +29,8 @@ pub struct LauncherSettings {
     pub skip_stock_dialog: bool,
     #[serde(default)]
     pub post_launch_behavior: PostLaunchBehavior,
+    #[serde(default)]
+    pub last_game_tweaks: GameTweaksConfig,
 }
 
 impl Default for LauncherSettings {
@@ -40,6 +44,7 @@ impl Default for LauncherSettings {
             dxvk_hud: DxvkHudPreset::Off,
             skip_stock_dialog: false,
             post_launch_behavior: PostLaunchBehavior::KeepOpen,
+            last_game_tweaks: GameTweaksConfig::default(),
         }
     }
 }
@@ -217,7 +222,18 @@ mod tests {
                 "selectedGpu": null,
                 "dxvkHud": "Off",
                 "skipStockDialog": false,
-                "postLaunchBehavior": "KeepOpen"
+                "postLaunchBehavior": "KeepOpen",
+                "lastGameTweaks": {
+                    "skipIntro": false,
+                    "disableBloom": false,
+                    "disableDof": false,
+                    "disableMotionBlur": false,
+                    "disableLensFlare": false,
+                    "disableVignetting": false,
+                    "shadowQuality": "Stock",
+                    "disableWaterDrops": false,
+                    "cleanCar": false
+                }
             })
         );
     }
@@ -269,6 +285,11 @@ mod tests {
             dxvk_hud: DxvkHudPreset::Off,
             skip_stock_dialog: false,
             post_launch_behavior: PostLaunchBehavior::KeepOpen,
+            last_game_tweaks: GameTweaksConfig {
+                skip_intro: true,
+                clean_car: true,
+                ..GameTweaksConfig::default()
+            },
         };
         save_to_path(&path, &first).expect("save first settings");
         let loaded = load_from_path(&path).expect("load first settings");
@@ -422,6 +443,7 @@ mod tests {
         assert!(!loaded.skip_stock_dialog);
         assert_eq!(loaded.post_launch_behavior, PostLaunchBehavior::KeepOpen);
         assert_eq!(loaded.last_dxvk_settings.sampler_anisotropy, -1);
+        assert!(loaded.last_game_tweaks.is_vanilla());
 
         let mut updated = loaded.clone();
         updated.skip_stock_dialog = true;

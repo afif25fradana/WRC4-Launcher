@@ -19,6 +19,9 @@ use crate::win32_raii::{
 use crate::{AppState, strip_verbatim_drive_prefix};
 
 pub const STAGING_MANIFEST_SCHEMA_VERSION: u32 = 1;
+pub(crate) const DATA_MIX_RELATIVE_PATH: &str = "Data.mix";
+pub(crate) const VANILLA_DATA_MIX_SHA256: &str =
+    "13851f8c190e7e9cb2abb660264e0374d62bf9b5d99fcb802139ff043927a83e";
 const LAUNCHER_META_DIR: &str = "_wrc4_launcher";
 const STAGING_SUBDIR: &str = "staging";
 const VANILLA_BACKUP_SUBDIR: &str = "vanilla_backup";
@@ -233,7 +236,7 @@ pub async fn restore_vanilla_file(
     .await
 }
 
-fn format_sha256_hex(digest: &[u8]) -> String {
+pub(crate) fn format_sha256_hex(digest: &[u8]) -> String {
     let mut out = String::with_capacity(digest.len() * 2);
     for byte in digest {
         let _ = write!(&mut out, "{byte:02x}");
@@ -241,7 +244,7 @@ fn format_sha256_hex(digest: &[u8]) -> String {
     out
 }
 
-fn compute_file_sha256_hex(path: &Path) -> Result<String, LauncherError> {
+pub(crate) fn compute_file_sha256_hex(path: &Path) -> Result<String, LauncherError> {
     let mut file = File::open(path).map_err(|err| {
         LauncherError::new(
             ErrorCode::StagingIoFailed,
@@ -271,7 +274,7 @@ fn compute_file_sha256_hex(path: &Path) -> Result<String, LauncherError> {
     Ok(format_sha256_hex(&digest))
 }
 
-fn stream_copy_and_hash(src: &Path, dst_tmp: &Path) -> Result<String, LauncherError> {
+pub(crate) fn stream_copy_and_hash(src: &Path, dst_tmp: &Path) -> Result<String, LauncherError> {
     let mut reader = File::open(src).map_err(|err| {
         LauncherError::new(ErrorCode::StagingIoFailed, "Failed to open source file")
             .with_detail(format!("{}: {err}", src.display()))
@@ -326,7 +329,7 @@ fn stream_copy_and_hash(src: &Path, dst_tmp: &Path) -> Result<String, LauncherEr
     Ok(format_sha256_hex(&digest))
 }
 
-fn next_temp_path(target: &Path) -> Result<PathBuf, LauncherError> {
+pub(crate) fn next_temp_path(target: &Path) -> Result<PathBuf, LauncherError> {
     let parent = target.parent().ok_or_else(|| {
         LauncherError::new(
             ErrorCode::StagingIoFailed,
@@ -421,7 +424,7 @@ fn resolve_allowlisted_spec(
     Ok((allowlist, spec))
 }
 
-fn meta_dirs(game_dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
+pub(crate) fn meta_dirs(game_dir: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let meta = game_dir.join(LAUNCHER_META_DIR);
     let staging_dir = meta.join(STAGING_SUBDIR);
     let backup_dir = meta.join(VANILLA_BACKUP_SUBDIR);
@@ -525,7 +528,7 @@ fn is_path_inside_dir(path: &Path, dir: &Path) -> bool {
         && path_comps[..dir_comps.len()] == dir_comps[..]
 }
 
-fn atomic_replace_clearing_readonly(
+pub(crate) fn atomic_replace_clearing_readonly(
     target: &Path,
     replacement: &Path,
 ) -> Result<(), LauncherError> {
@@ -557,64 +560,20 @@ pub(crate) fn get_staging_status_with(
     ))
 }
 
-pub(crate) fn stage_mod_file_with<G, L>(
+pub(crate) fn ensure_vanilla_backup_for_spec(
     game_dir: &Path,
-    target_relative_path: &str,
-    mod_source_path: &str,
-    catalog: &[MixFileSpec],
-    is_game_running: G,
-    link_fn: L,
-) -> Result<StagingStatus, LauncherError>
-where
-    G: FnOnce() -> Result<bool, LauncherError>,
-    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
-{
-    if is_game_running()? {
-        return Err(LauncherError::new(
-            ErrorCode::StagingConflict,
-            "Cannot stage mod files while WRC4.exe is running",
-        ));
-    }
-
-    let (allowlist, spec) = resolve_allowlisted_spec(game_dir, target_relative_path, catalog)?;
-    let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
-    let mod_source = crate::validate_absolute_local_file(mod_source_path)?;
-
-    let (meta_dir, staging_dir, backup_dir, manifest_path) = meta_dirs(&game_dir);
-    let mut manifest =
-        load_or_default_manifest(&game_dir, &staging_dir, &backup_dir, &manifest_path)?;
-
+    spec: MixFileSpec,
+) -> Result<PathBuf, LauncherError> {
+    let (_, _, backup_dir, _) = meta_dirs(game_dir);
     let target = game_dir.join(spec.relative_path);
-    let staging_file = staging_dir.join(spec.relative_path);
     let backup_rel_path = format!("{}.vanilla", spec.relative_path);
     let backup_path = backup_dir.join(&backup_rel_path);
-
-    if path_eq_ignore_ascii_case(&mod_source, &target)
-        || path_eq_ignore_ascii_case(&mod_source, &staging_file)
-        || path_eq_ignore_ascii_case(&mod_source, &backup_path)
-        || is_path_inside_dir(&mod_source, &meta_dir)
-    {
-        return Err(LauncherError::new(
-            ErrorCode::StagingConflict,
-            "Mod source path cannot point to a target or launcher staging/backup file",
-        )
-        .with_detail(mod_source.display().to_string()));
-    }
 
     if let Some(parent) = backup_path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| {
             LauncherError::new(
                 ErrorCode::StagingIoFailed,
                 "Failed to create vanilla_backup directory",
-            )
-            .with_detail(err.to_string())
-        })?;
-    }
-    if let Some(parent) = staging_file.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            LauncherError::new(
-                ErrorCode::StagingIoFailed,
-                "Failed to create staging directory",
             )
             .with_detail(err.to_string())
         })?;
@@ -667,18 +626,33 @@ where
         backup_tmp_guard.disarm();
     }
 
-    let staging_tmp = next_temp_path(&staging_file)?;
-    let mut staging_tmp_guard = TempFileGuard::new(staging_tmp.clone());
-    let deployed_sha256 = stream_copy_and_hash(&mod_source, &staging_tmp)?;
-    atomic_replace_clearing_readonly(&staging_file, &staging_tmp)?;
-    staging_tmp_guard.disarm();
+    Ok(backup_path)
+}
 
-    let target_tmp = next_temp_path(&target)?;
+pub(crate) fn deploy_staged_file_atomic<L>(
+    source_file: &Path,
+    target: &Path,
+    link_fn: L,
+) -> Result<DeployMode, LauncherError>
+where
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::StagingIoFailed,
+                "Failed to ensure target parent directory exists",
+            )
+            .with_detail(err.to_string())
+        })?;
+    }
+
+    let target_tmp = next_temp_path(target)?;
     let mut target_tmp_guard = TempFileGuard::new(target_tmp.clone());
-    let deploy_mode = match link_fn(&staging_file, &target_tmp) {
+    let deploy_mode = match link_fn(source_file, &target_tmp) {
         Ok(()) => DeployMode::Hardlink,
         Err(err) if is_hardlink_fallback_error(&err) => {
-            let _ = stream_copy_and_hash(&staging_file, &target_tmp)?;
+            let _ = stream_copy_and_hash(source_file, &target_tmp)?;
             DeployMode::Copy
         }
         Err(err) => {
@@ -690,8 +664,151 @@ where
         }
     };
 
-    atomic_replace_clearing_readonly(&target, &target_tmp)?;
+    atomic_replace_clearing_readonly(target, &target_tmp)?;
     target_tmp_guard.disarm();
+    Ok(deploy_mode)
+}
+
+pub(crate) fn restore_copy_only_atomic(
+    backup_path: &Path,
+    target: &Path,
+    expected_sha256: &str,
+) -> Result<(), LauncherError> {
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::StagingIoFailed,
+                "Failed to ensure target parent directory exists",
+            )
+            .with_detail(err.to_string())
+        })?;
+    }
+
+    let target_tmp = next_temp_path(target)?;
+    let mut target_tmp_guard = TempFileGuard::new(target_tmp.clone());
+    let copied_hash = stream_copy_and_hash(backup_path, &target_tmp)?;
+    if copied_hash != expected_sha256 {
+        return Err(LauncherError::new(
+            ErrorCode::StagingVanillaMismatch,
+            "Restored temporary file failed SHA-256 verification",
+        ));
+    }
+    atomic_replace_clearing_readonly(target, &target_tmp)?;
+    target_tmp_guard.disarm();
+    Ok(())
+}
+
+pub(crate) fn staged_entry_for_data_mix(
+    game_dir: &Path,
+) -> Result<Option<StagingEntry>, LauncherError> {
+    let (_, staging_dir, backup_dir, manifest_path) = meta_dirs(game_dir);
+    let manifest = load_or_default_manifest(game_dir, &staging_dir, &backup_dir, &manifest_path)?;
+    Ok(manifest
+        .entries
+        .into_iter()
+        .find(|e| e.relative_path.eq_ignore_ascii_case(DATA_MIX_RELATIVE_PATH)))
+}
+
+pub(crate) fn stage_mod_file_with<G, L>(
+    game_dir: &Path,
+    target_relative_path: &str,
+    mod_source_path: &str,
+    catalog: &[MixFileSpec],
+    is_game_running: G,
+    link_fn: L,
+) -> Result<StagingStatus, LauncherError>
+where
+    G: FnOnce() -> Result<bool, LauncherError>,
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    if is_game_running()? {
+        return Err(LauncherError::new(
+            ErrorCode::StagingConflict,
+            "Cannot stage mod files while WRC4.exe is running",
+        ));
+    }
+
+    let (allowlist, spec) = resolve_allowlisted_spec(game_dir, target_relative_path, catalog)?;
+    let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
+    let mod_source = crate::validate_absolute_local_file(mod_source_path)?;
+
+    let (meta_dir, staging_dir, backup_dir, manifest_path) = meta_dirs(&game_dir);
+    let mut manifest =
+        load_or_default_manifest(&game_dir, &staging_dir, &backup_dir, &manifest_path)?;
+
+    let target = game_dir.join(spec.relative_path);
+    let staging_file = staging_dir.join(spec.relative_path);
+    let backup_rel_path = format!("{}.vanilla", spec.relative_path);
+    let backup_path = backup_dir.join(&backup_rel_path);
+
+    if path_eq_ignore_ascii_case(&mod_source, &target)
+        || path_eq_ignore_ascii_case(&mod_source, &staging_file)
+        || path_eq_ignore_ascii_case(&mod_source, &backup_path)
+        || is_path_inside_dir(&mod_source, &meta_dir)
+    {
+        return Err(LauncherError::new(
+            ErrorCode::StagingConflict,
+            "Mod source path cannot point to a target or launcher staging/backup file",
+        )
+        .with_detail(mod_source.display().to_string()));
+    }
+
+    if let Some(parent) = staging_file.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| {
+            LauncherError::new(
+                ErrorCode::StagingIoFailed,
+                "Failed to create staging directory",
+            )
+            .with_detail(err.to_string())
+        })?;
+    }
+
+    let _verified_backup = ensure_vanilla_backup_for_spec(&game_dir, spec)?;
+
+    // Pre-validate compatibility with active Game Tweaks before mutating staging or live Data.mix.
+    let active_tweaks = if spec
+        .relative_path
+        .eq_ignore_ascii_case(DATA_MIX_RELATIVE_PATH)
+    {
+        crate::game_tweaks::load_tweaks_manifest(&game_dir)?
+            .map(|m| m.applied_tweaks)
+            .filter(|t| !t.is_vanilla())
+    } else {
+        None
+    };
+
+    let precomposed_data_mix = if let Some(ref tweaks) = active_tweaks {
+        let raw_mod = crate::win32_raii::read_file_bounded(
+            &mod_source,
+            crate::mix::MAX_MIX_ARCHIVE_BYTES as u64,
+            ErrorCode::MixPatchFailed,
+        )?;
+        Some(crate::game_tweaks::compose_data_mix_bytes(
+            &raw_mod, tweaks,
+        )?)
+    } else {
+        None
+    };
+
+    let staging_tmp = next_temp_path(&staging_file)?;
+    let mut staging_tmp_guard = TempFileGuard::new(staging_tmp.clone());
+    let deployed_sha256 = stream_copy_and_hash(&mod_source, &staging_tmp)?;
+    atomic_replace_clearing_readonly(&staging_file, &staging_tmp)?;
+    staging_tmp_guard.disarm();
+
+    let deploy_mode = if let (Some(tweaks), Some(composed_bytes)) =
+        (active_tweaks.as_ref(), precomposed_data_mix.as_deref())
+    {
+        crate::game_tweaks::deploy_composed_bytes_for_staging(
+            &game_dir,
+            composed_bytes,
+            &deployed_sha256,
+            tweaks,
+            link_fn,
+        )?
+    } else {
+        deploy_staged_file_atomic(&staging_file, &target, link_fn)?
+    };
 
     let entry = StagingEntry {
         relative_path: spec.relative_path.to_string(),
@@ -770,27 +887,34 @@ where
     }
 
     let target = game_dir.join(spec.relative_path);
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|err| {
-            LauncherError::new(
-                ErrorCode::StagingIoFailed,
-                "Failed to ensure target parent directory exists",
-            )
-            .with_detail(err.to_string())
-        })?;
-    }
+    let active_tweaks = if spec
+        .relative_path
+        .eq_ignore_ascii_case(DATA_MIX_RELATIVE_PATH)
+    {
+        crate::game_tweaks::load_tweaks_manifest(&game_dir)?
+            .map(|m| m.applied_tweaks)
+            .filter(|t| !t.is_vanilla())
+    } else {
+        None
+    };
 
-    let target_tmp = next_temp_path(&target)?;
-    let mut target_tmp_guard = TempFileGuard::new(target_tmp.clone());
-    let copied_hash = stream_copy_and_hash(&backup_path, &target_tmp)?;
-    if copied_hash != spec.vanilla_sha256 {
-        return Err(LauncherError::new(
-            ErrorCode::StagingVanillaMismatch,
-            "Restored temporary file failed SHA-256 verification",
-        ));
+    if let Some(ref tweaks) = active_tweaks {
+        let vanilla_bytes = crate::win32_raii::read_file_bounded(
+            &backup_path,
+            crate::mix::MAX_MIX_ARCHIVE_BYTES as u64,
+            ErrorCode::MixPatchFailed,
+        )?;
+        let composed_bytes = crate::game_tweaks::compose_data_mix_bytes(&vanilla_bytes, tweaks)?;
+        let _ = crate::game_tweaks::deploy_composed_bytes_for_vanilla(
+            &game_dir,
+            &composed_bytes,
+            spec.vanilla_sha256,
+            tweaks,
+            hard_link_paths,
+        )?;
+    } else {
+        restore_copy_only_atomic(&backup_path, &target, spec.vanilla_sha256)?;
     }
-    atomic_replace_clearing_readonly(&target, &target_tmp)?;
-    target_tmp_guard.disarm();
 
     let staging_file = staging_dir.join(spec.relative_path);
     crate::win32_raii::remove_file_if_exists_clearing_readonly(

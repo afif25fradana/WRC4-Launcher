@@ -29,6 +29,7 @@ pub enum ErrorCode {
     AsiUnavailable,
     SaveSnapshotInvalid,
     SaveSnapshotIoFailed,
+    MixPatchFailed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +128,7 @@ mod tests {
             (ErrorCode::AsiUnavailable, "ASI_UNAVAILABLE"),
             (ErrorCode::SaveSnapshotInvalid, "SAVE_SNAPSHOT_INVALID"),
             (ErrorCode::SaveSnapshotIoFailed, "SAVE_SNAPSHOT_IO_FAILED"),
+            (ErrorCode::MixPatchFailed, "MIX_PATCH_FAILED"),
         ];
 
         for (code, expected) in cases {

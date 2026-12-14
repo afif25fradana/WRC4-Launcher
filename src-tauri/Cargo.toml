@@ -40,6 +40,7 @@ windows = { version = "0.101.0", features = [
 ] }
 flate2 = "1.1.11"
 tar = "0.4.46"
+sha1 = "0.11.0"
 sha2 = "0.11.3"
 libloading = "0.9.1"
 serde = { version = "1.0.229", features = ["derive"] }

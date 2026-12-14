@@ -1,0 +1,1458 @@
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::Manager;
+
+use crate::AppState;
+use crate::dto::{
+    DataMixBaseSource, DataMixLiveState, DeployMode, GameTweaksConfig, GameTweaksStatus,
+    ShadowQualityPreset,
+};
+use crate::error::{ErrorCode, LauncherError};
+use crate::mix::bml::{BmlDocument, BmlNode, parse_bml};
+use crate::mix::{
+    MAX_MIX_ARCHIVE_BYTES, MixArchive, decompress_entry, parse_mix, patch_bml_entry, serialize_mix,
+};
+use crate::settings::{default_settings_path, load_or_recover_corrupt_from_path, save_to_path};
+use crate::staging::{
+    DATA_MIX_RELATIVE_PATH, MixFileSpec, VANILLA_DATA_MIX_SHA256, compute_file_sha256_hex,
+    deploy_staged_file_atomic, ensure_vanilla_backup_for_spec, format_sha256_hex, hard_link_paths,
+    meta_dirs, restore_copy_only_atomic, staged_entry_for_data_mix,
+};
+use crate::win32_raii::{
+    is_wrc4_process_running, read_file_bounded, remove_file_if_exists_clearing_readonly,
+    write_bytes_atomic,
+};
+
+pub const TWEAKS_MANIFEST_SCHEMA_VERSION: u32 = 1;
+const LAUNCHER_META_DIR: &str = "_wrc4_launcher";
+const TWEAKS_SUBDIR: &str = "tweaks";
+const COMPOSED_DATA_MIX_FILE: &str = "Data.mix.composed";
+const TWEAKS_MANIFEST_FILE: &str = "tweaks_manifest.json";
+
+const BML_INITPHASE: &str = r"DATA\FSM\INITPHASE.BML";
+const BML_RENDERPIPELINE: &str = r"DATA\RENDERPIPELINE_GAMEWORLD.BML";
+const BML_RENDERTARGETS: &str = r"DATA\RENDERTARGETCONFIGURATION.BML";
+const BML_DIRTPROPERTIES: &str = r"DATA\DIRTPROPERTIES.BML";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct TweaksManifest {
+    pub schema_version: u32,
+    pub base_source: DataMixBaseSource,
+    pub base_sha256: String,
+    pub composed_sha256: String,
+    pub deploy_mode: DeployMode,
+    pub applied_tweaks: GameTweaksConfig,
+}
+
+fn tweaks_paths(game_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let meta = game_dir.join(LAUNCHER_META_DIR);
+    let composed_path = meta.join(TWEAKS_SUBDIR).join(COMPOSED_DATA_MIX_FILE);
+    let manifest_path = meta.join(TWEAKS_MANIFEST_FILE);
+    (meta, composed_path, manifest_path)
+}
+
+fn sha256_bytes_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    format_sha256_hex(&digest)
+}
+
+pub(crate) fn load_tweaks_manifest(
+    game_dir: &Path,
+) -> Result<Option<TweaksManifest>, LauncherError> {
+    let (_, _, manifest_path) = tweaks_paths(game_dir);
+    let raw = match std::fs::read_to_string(&manifest_path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                "Failed to read tweaks_manifest.json",
+            )
+            .with_detail(format!("{}: {err}", manifest_path.display())));
+        }
+    };
+
+    let manifest: TweaksManifest = serde_json::from_str(&raw).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            "tweaks_manifest.json is malformed",
+        )
+        .with_detail(format!("{}: {err}", manifest_path.display()))
+    })?;
+
+    if manifest.schema_version != TWEAKS_MANIFEST_SCHEMA_VERSION {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            "Unsupported tweaks_manifest.json schemaVersion",
+        )
+        .with_detail(format!(
+            "expected {}, found {}",
+            TWEAKS_MANIFEST_SCHEMA_VERSION, manifest.schema_version
+        )));
+    }
+
+    Ok(Some(manifest))
+}
+
+fn save_tweaks_manifest(
+    manifest_path: &Path,
+    manifest: &TweaksManifest,
+) -> Result<(), LauncherError> {
+    let bytes = serde_json::to_vec_pretty(manifest).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::StagingIoFailed,
+            "Failed to serialize tweaks_manifest.json",
+        )
+        .with_detail(err.to_string())
+    })?;
+    write_bytes_atomic(manifest_path, &bytes, ErrorCode::StagingIoFailed)
+}
+
+fn find_bml_entry(archive: &MixArchive, path: &str) -> Result<BmlDocument, LauncherError> {
+    let entry = archive
+        .entries
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(path))
+        .ok_or_else(|| {
+            LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                format!("Required BML entry `{path}` missing from Data.mix"),
+            )
+        })?;
+    let raw = decompress_entry(entry)?;
+    parse_bml(&raw)
+}
+
+fn mutate_initphase(doc: &mut BmlDocument) -> Result<(), LauncherError> {
+    let fsm = doc
+        .root
+        .children
+        .iter_mut()
+        .find(|c| c.node_type == 1 && c.name == "FSM" && c.get_attr("Name") == Some("InitFlow"))
+        .ok_or_else(|| {
+            LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                "FSM[@Name=\"InitFlow\"] not found in DATA\\FSM\\INITPHASE.BML",
+            )
+        })?;
+
+    let mut updates = 0usize;
+    for state in &mut fsm.children {
+        if state.node_type != 1 || state.name != "State" {
+            continue;
+        }
+        let Some(sname) = state.get_attr("Name").map(str::to_string) else {
+            continue;
+        };
+        for prop in &mut state.children {
+            if prop.node_type != 1 || prop.name != "Property" {
+                continue;
+            }
+            let Some(pname) = prop.get_attr("Name") else {
+                continue;
+            };
+            match (sname.as_str(), pname) {
+                ("PreLegals", "Transition") => {
+                    prop.set_attr("Value", "INIT_PHASE_PRE_LEGALS,PostLegals")?;
+                    updates += 1;
+                }
+                ("Legals", "AutoSkipTimeMillis") => {
+                    prop.set_attr("Value", "0")?;
+                    updates += 1;
+                }
+                ("PostLegals", "Transition") => {
+                    prop.set_attr("Value", "INIT_PHASE_POST_LEGALS,PreIntro")?;
+                    updates += 1;
+                }
+                ("PreIntro", "Transition") => {
+                    prop.set_attr("Value", "INIT_PHASE_PRE_INTRO,AutosaveWarning")?;
+                    updates += 1;
+                }
+                ("AutosaveWarning", "AutoSkipTimeMillis") => {
+                    prop.set_attr("Value", "500")?;
+                    updates += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if updates != 5 {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            format!("Expected 5 InitFlow properties in INITPHASE.BML, updated {updates}"),
+        ));
+    }
+    Ok(())
+}
+
+fn remove_render_sections(scene: &mut BmlNode, drop_names: &[&str]) {
+    scene.children.retain(|child| {
+        !(child.node_type == 1
+            && child.name == "RenderSectionName"
+            && child
+                .get_attr("Name")
+                .is_some_and(|name| drop_names.contains(&name)))
+    });
+}
+
+fn mutate_render_pipeline(
+    doc: &mut BmlDocument,
+    tweaks: &GameTweaksConfig,
+) -> Result<(), LauncherError> {
+    let mut race_drops: Vec<&'static str> = Vec::new();
+    if tweaks.disable_bloom {
+        race_drops.push("Bloom");
+    }
+    if tweaks.disable_dof {
+        race_drops.push("DOF");
+    }
+    if tweaks.disable_motion_blur {
+        race_drops.push("MotionBlur");
+    }
+    if tweaks.disable_lens_flare {
+        race_drops.push("Flare");
+    }
+    if tweaks.disable_vignetting {
+        race_drops.push("Vignetting");
+    }
+    if tweaks.disable_water_drops {
+        race_drops.push("WaterDrops");
+        race_drops.push("WaterDropsCockpit");
+    }
+
+    let mut found_race = false;
+    let mut found_water = false;
+    let mut found_shadow = false;
+    let mut found_lowres_shadow = false;
+
+    for scene in &mut doc.root.children {
+        if scene.node_type != 1 || scene.name != "Scene" {
+            continue;
+        }
+        match scene.get_attr("Type") {
+            Some("Race") => {
+                found_race = true;
+                if !race_drops.is_empty() {
+                    remove_render_sections(scene, &race_drops);
+                }
+            }
+            Some("WaterDrop") => {
+                found_water = true;
+                if tweaks.disable_water_drops {
+                    remove_render_sections(scene, &["WaterDrops", "WaterDropsCockpit"]);
+                }
+            }
+            Some("Shadowmap") => {
+                found_shadow = true;
+                if tweaks.shadow_quality == ShadowQualityPreset::Off {
+                    remove_render_sections(scene, &["ShadowmapSection"]);
+                }
+            }
+            Some("ShadowMapLowRes") => {
+                found_lowres_shadow = true;
+                if tweaks.shadow_quality == ShadowQualityPreset::Off {
+                    remove_render_sections(scene, &["ShadowmapSectionLowRes"]);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !(found_race && found_water && found_shadow && found_lowres_shadow) {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            "Required <Scene> containers missing from DATA\\RENDERPIPELINE_GAMEWORLD.BML",
+        ));
+    }
+    Ok(())
+}
+
+fn mutate_render_targets(
+    doc: &mut BmlDocument,
+    preset: ShadowQualityPreset,
+) -> Result<(), LauncherError> {
+    let (shadow_dims, lowres_dims) = match preset {
+        ShadowQualityPreset::Low => (("896", "448"), ("256", "256")),
+        ShadowQualityPreset::High => (("2048", "1024"), ("1024", "1024")),
+        ShadowQualityPreset::Off | ShadowQualityPreset::Stock => return Ok(()),
+    };
+
+    let mut updates = 0usize;
+    for child in &mut doc.root.children {
+        if child.node_type != 1 || child.name != "ShadowRenderTargetSection" {
+            continue;
+        }
+        match child.get_attr("RenderTargetGroup") {
+            Some("Shadow") => {
+                child.set_attr("Width", shadow_dims.0)?;
+                child.set_attr("Height", shadow_dims.1)?;
+                updates += 1;
+            }
+            Some("LowResShadow") => {
+                child.set_attr("Width", lowres_dims.0)?;
+                child.set_attr("Height", lowres_dims.1)?;
+                updates += 1;
+            }
+            _ => {}
+        }
+    }
+
+    if updates != 2 {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            format!("Expected 2 ShadowRenderTargetSection nodes, updated {updates}"),
+        ));
+    }
+    Ok(())
+}
+
+fn mutate_dirt_properties(doc: &mut BmlDocument) -> Result<(), LauncherError> {
+    let mut updates = 0usize;
+    for child in &mut doc.root.children {
+        if child.node_type != 1 || child.name != "DirtType" {
+            continue;
+        }
+        if matches!(child.get_attr("id"), Some("Fine" | "Coarse")) {
+            child.set_attr("minSpeed", "999")?;
+            child.set_attr("maxSpeed", "1000")?;
+            child.set_attr("timeToMaxDirt", "99999")?;
+            updates += 1;
+        }
+    }
+
+    if updates != 2 {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            format!("Expected 2 DirtType nodes (Fine/Coarse), updated {updates}"),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_post_patch_invariants(archive: &MixArchive) -> Result<(), LauncherError> {
+    let rt_doc = find_bml_entry(archive, BML_RENDERTARGETS)?;
+    for required_group in ["Shadow", "LowResShadow", "WindshieldDropsAndDirt"] {
+        let enabled = rt_doc
+            .root
+            .children
+            .iter()
+            .find(|c| c.node_type == 1 && c.get_attr("RenderTargetGroup") == Some(required_group))
+            .and_then(|c| c.get_attr("Enabled"));
+        if enabled != Some("true") {
+            return Err(LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                format!(
+                    "Safety invariant failed: RenderTargetGroup `{required_group}` must stay Enabled=\"true\""
+                ),
+            ));
+        }
+    }
+
+    let rp_doc = find_bml_entry(archive, BML_RENDERPIPELINE)?;
+    for required_scene in ["Race", "WaterDrop", "Shadowmap", "ShadowMapLowRes"] {
+        let present = rp_doc.root.children.iter().any(|c| {
+            c.node_type == 1 && c.name == "Scene" && c.get_attr("Type") == Some(required_scene)
+        });
+        if !present {
+            return Err(LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                format!(
+                    "Safety invariant failed: <Scene Type=\"{required_scene}\"> must remain present"
+                ),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Composes enabled [`GameTweaksConfig`] patches onto an existing `Data.mix` archive buffer.
+pub(crate) fn compose_data_mix_bytes(
+    base_bytes: &[u8],
+    tweaks: &GameTweaksConfig,
+) -> Result<Vec<u8>, LauncherError> {
+    let mut archive = parse_mix(base_bytes)?;
+
+    if tweaks.skip_intro {
+        patch_bml_entry(&mut archive, BML_INITPHASE, mutate_initphase)?;
+    }
+
+    let needs_pipeline_patch = tweaks.disable_bloom
+        || tweaks.disable_dof
+        || tweaks.disable_motion_blur
+        || tweaks.disable_lens_flare
+        || tweaks.disable_vignetting
+        || tweaks.disable_water_drops
+        || tweaks.shadow_quality == ShadowQualityPreset::Off;
+    if needs_pipeline_patch {
+        patch_bml_entry(&mut archive, BML_RENDERPIPELINE, |doc| {
+            mutate_render_pipeline(doc, tweaks)
+        })?;
+    }
+
+    if matches!(
+        tweaks.shadow_quality,
+        ShadowQualityPreset::Low | ShadowQualityPreset::High
+    ) {
+        patch_bml_entry(&mut archive, BML_RENDERTARGETS, |doc| {
+            mutate_render_targets(doc, tweaks.shadow_quality)
+        })?;
+    }
+
+    if tweaks.clean_car {
+        patch_bml_entry(&mut archive, BML_DIRTPROPERTIES, mutate_dirt_properties)?;
+    }
+
+    verify_post_patch_invariants(&archive)?;
+    serialize_mix(&archive)
+}
+
+fn deploy_composed_bytes_inner<L>(
+    game_dir: &Path,
+    composed_bytes: &[u8],
+    base_source: DataMixBaseSource,
+    base_sha256: &str,
+    tweaks: &GameTweaksConfig,
+    link_fn: L,
+) -> Result<DeployMode, LauncherError>
+where
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    let (_, composed_path, manifest_path) = tweaks_paths(game_dir);
+    let composed_sha256 = sha256_bytes_hex(composed_bytes);
+    write_bytes_atomic(&composed_path, composed_bytes, ErrorCode::StagingIoFailed)?;
+
+    let target = game_dir.join(DATA_MIX_RELATIVE_PATH);
+    let deploy_mode = deploy_staged_file_atomic(&composed_path, &target, link_fn)?;
+
+    let manifest = TweaksManifest {
+        schema_version: TWEAKS_MANIFEST_SCHEMA_VERSION,
+        base_source,
+        base_sha256: base_sha256.to_string(),
+        composed_sha256,
+        deploy_mode,
+        applied_tweaks: tweaks.clone(),
+    };
+    save_tweaks_manifest(&manifest_path, &manifest)?;
+    Ok(deploy_mode)
+}
+
+pub(crate) fn deploy_composed_bytes_for_staging<L>(
+    game_dir: &Path,
+    composed_bytes: &[u8],
+    ext_mod_sha256: &str,
+    tweaks: &GameTweaksConfig,
+    link_fn: L,
+) -> Result<DeployMode, LauncherError>
+where
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    deploy_composed_bytes_inner(
+        game_dir,
+        composed_bytes,
+        DataMixBaseSource::StagedMod,
+        ext_mod_sha256,
+        tweaks,
+        link_fn,
+    )
+}
+
+pub(crate) fn deploy_composed_bytes_for_vanilla<L>(
+    game_dir: &Path,
+    composed_bytes: &[u8],
+    vanilla_sha256: &str,
+    tweaks: &GameTweaksConfig,
+    link_fn: L,
+) -> Result<DeployMode, LauncherError>
+where
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    deploy_composed_bytes_inner(
+        game_dir,
+        composed_bytes,
+        DataMixBaseSource::Vanilla,
+        vanilla_sha256,
+        tweaks,
+        link_fn,
+    )
+}
+
+fn data_mix_spec(vanilla_sha256: &'static str) -> MixFileSpec {
+    MixFileSpec {
+        relative_path: DATA_MIX_RELATIVE_PATH,
+        vanilla_sha256,
+    }
+}
+
+pub(crate) fn reconcile_data_mix_with<L>(
+    game_dir: &Path,
+    tweaks: &GameTweaksConfig,
+    vanilla_sha256: &'static str,
+    link_fn: L,
+) -> Result<(), LauncherError>
+where
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    let (_, staging_dir, backup_dir, _) = meta_dirs(game_dir);
+    let (_, composed_path, manifest_path) = tweaks_paths(game_dir);
+    let target = game_dir.join(DATA_MIX_RELATIVE_PATH);
+    let staged_entry = staged_entry_for_data_mix(game_dir)?;
+
+    if tweaks.is_vanilla() {
+        if let Some(entry) = staged_entry {
+            let staging_file = staging_dir.join(&entry.relative_path);
+            if !staging_file.is_file() {
+                return Err(LauncherError::new(
+                    ErrorCode::StagingIoFailed,
+                    "Staged Data.mix file is missing from _wrc4_launcher\\staging",
+                )
+                .with_detail(staging_file.display().to_string()));
+            }
+            let _ = deploy_staged_file_atomic(&staging_file, &target, link_fn)?;
+        } else {
+            let backup_path = backup_dir.join(format!("{DATA_MIX_RELATIVE_PATH}.vanilla"));
+            if backup_path.exists() {
+                let backup_hash = compute_file_sha256_hex(&backup_path)?;
+                if backup_hash != vanilla_sha256 {
+                    return Err(LauncherError::new(
+                        ErrorCode::StagingVanillaMismatch,
+                        "Vanilla backup Data.mix.vanilla failed SHA-256 verification",
+                    )
+                    .with_detail(format!(
+                        "{}: expected {vanilla_sha256}, found {backup_hash}",
+                        backup_path.display()
+                    )));
+                }
+                restore_copy_only_atomic(&backup_path, &target, vanilla_sha256)?;
+            } else if target.exists() {
+                let live_hash = compute_file_sha256_hex(&target)?;
+                if live_hash != vanilla_sha256 {
+                    return Err(LauncherError::new(
+                        ErrorCode::StagingVanillaMismatch,
+                        "Data.mix does not match vanilla Build 206910 SHA-256 and no vanilla backup exists; run Steam Verify integrity of game files",
+                    )
+                    .with_detail(format!("expected {vanilla_sha256}, found {live_hash}")));
+                }
+            } else {
+                return Err(LauncherError::new(
+                    ErrorCode::StagingVanillaMismatch,
+                    "Data.mix is missing and no vanilla backup exists; run Steam Verify integrity of game files",
+                ));
+            }
+        }
+
+        remove_file_if_exists_clearing_readonly(&composed_path, ErrorCode::StagingIoFailed)?;
+        remove_file_if_exists_clearing_readonly(&manifest_path, ErrorCode::StagingIoFailed)?;
+        return Ok(());
+    }
+
+    let backup_path = ensure_vanilla_backup_for_spec(game_dir, data_mix_spec(vanilla_sha256))?;
+    let (base_source, base_path, base_sha256) = if let Some(entry) = staged_entry {
+        let staging_file = staging_dir.join(&entry.relative_path);
+        if !staging_file.is_file() {
+            return Err(LauncherError::new(
+                ErrorCode::StagingIoFailed,
+                "Staged Data.mix file is missing from _wrc4_launcher\\staging",
+            )
+            .with_detail(staging_file.display().to_string()));
+        }
+        (
+            DataMixBaseSource::StagedMod,
+            staging_file,
+            entry.deployed_sha256,
+        )
+    } else {
+        (
+            DataMixBaseSource::Vanilla,
+            backup_path,
+            vanilla_sha256.to_string(),
+        )
+    };
+
+    let base_bytes = read_file_bounded(
+        &base_path,
+        MAX_MIX_ARCHIVE_BYTES as u64,
+        ErrorCode::MixPatchFailed,
+    )?;
+    let composed_bytes = compose_data_mix_bytes(&base_bytes, tweaks)?;
+    let _ = deploy_composed_bytes_inner(
+        game_dir,
+        &composed_bytes,
+        base_source,
+        &base_sha256,
+        tweaks,
+        link_fn,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn get_game_tweaks_status_with(
+    game_dir: &Path,
+    vanilla_sha256: &'static str,
+) -> Result<GameTweaksStatus, LauncherError> {
+    let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
+    let (_, _, backup_dir, _) = meta_dirs(&game_dir);
+    let (_, composed_path, manifest_path) = tweaks_paths(&game_dir);
+
+    let backup_path = backup_dir.join(format!("{DATA_MIX_RELATIVE_PATH}.vanilla"));
+    let vanilla_backup_exists = backup_path.is_file();
+    let target = game_dir.join(DATA_MIX_RELATIVE_PATH);
+    let live_sha256 = if target.is_file() {
+        Some(compute_file_sha256_hex(&target)?)
+    } else {
+        None
+    };
+
+    let staged_entry = staged_entry_for_data_mix(&game_dir)?;
+    let tweaks_manifest = load_tweaks_manifest(&game_dir)?;
+
+    let (
+        applied_tweaks,
+        base_source,
+        expected_sha256,
+        deploy_mode,
+        live_state,
+        sha_data_mix_warning,
+    ) = if let Some(manifest) = tweaks_manifest {
+        let expected = Some(manifest.composed_sha256.clone());
+        let state = match live_sha256.as_deref() {
+            Some(live) if live == manifest.composed_sha256 => DataMixLiveState::Tweaked,
+            Some(live) if live == vanilla_sha256 => DataMixLiveState::DriftedResetToVanilla,
+            _ => DataMixLiveState::DriftedUnknownExternal,
+        };
+        let warning =
+            matches!(state, DataMixLiveState::Tweaked) || !manifest.applied_tweaks.is_vanilla();
+        (
+            manifest.applied_tweaks,
+            manifest.base_source,
+            expected,
+            Some(manifest.deploy_mode),
+            state,
+            warning,
+        )
+    } else if let Some(entry) = staged_entry {
+        let expected = Some(entry.deployed_sha256.clone());
+        let state = match live_sha256.as_deref() {
+            Some(live) if live == entry.deployed_sha256 => DataMixLiveState::StagedModOnly,
+            Some(live) if live == vanilla_sha256 => DataMixLiveState::DriftedResetToVanilla,
+            _ => DataMixLiveState::DriftedUnknownExternal,
+        };
+        (
+            GameTweaksConfig::default(),
+            DataMixBaseSource::StagedMod,
+            expected,
+            Some(entry.deploy_mode),
+            state,
+            false,
+        )
+    } else {
+        let expected = Some(vanilla_sha256.to_string());
+        let state = match live_sha256.as_deref() {
+            Some(live) if live == vanilla_sha256 => DataMixLiveState::Vanilla,
+            _ => DataMixLiveState::DriftedUnknownExternal,
+        };
+        (
+            GameTweaksConfig::default(),
+            DataMixBaseSource::Vanilla,
+            expected,
+            None,
+            state,
+            false,
+        )
+    };
+
+    let has_active_tweaks = !applied_tweaks.is_vanilla();
+
+    Ok(GameTweaksStatus {
+        applied_tweaks,
+        has_active_tweaks,
+        base_source,
+        live_state,
+        live_sha256,
+        expected_sha256,
+        deploy_mode,
+        vanilla_backup_exists,
+        composed_path: composed_path.display().to_string(),
+        manifest_path: manifest_path.display().to_string(),
+        sha_data_mix_warning,
+    })
+}
+
+fn persist_last_game_tweaks_nonfatal(settings_path: Option<&Path>, tweaks: &GameTweaksConfig) {
+    let Some(path) = settings_path else {
+        return;
+    };
+    match load_or_recover_corrupt_from_path(path) {
+        Ok(mut settings) => {
+            settings.last_game_tweaks = tweaks.clone();
+            if let Err(err) = save_to_path(path, &settings) {
+                eprintln!(
+                    "Warning: failed to persist lastGameTweaks in {}: {err}",
+                    path.display()
+                );
+            }
+        }
+        Err(err) => {
+            eprintln!(
+                "Warning: failed to load {} for lastGameTweaks persistence: {err}",
+                path.display()
+            );
+        }
+    }
+}
+
+pub(crate) fn apply_game_tweaks_with<G, L>(
+    game_dir: &Path,
+    tweaks: &GameTweaksConfig,
+    vanilla_sha256: &'static str,
+    settings_path: Option<&Path>,
+    is_game_running: G,
+    link_fn: L,
+) -> Result<GameTweaksStatus, LauncherError>
+where
+    G: FnOnce() -> Result<bool, LauncherError>,
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    if is_game_running()? {
+        return Err(LauncherError::new(
+            ErrorCode::GameRunning,
+            "Close WRC 4 before applying Game Tweaks to Data.mix",
+        ));
+    }
+
+    let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
+    reconcile_data_mix_with(&game_dir, tweaks, vanilla_sha256, link_fn)?;
+    persist_last_game_tweaks_nonfatal(settings_path, tweaks);
+    get_game_tweaks_status_with(&game_dir, vanilla_sha256)
+}
+
+pub(crate) fn reset_game_tweaks_with<G, L>(
+    game_dir: &Path,
+    vanilla_sha256: &'static str,
+    settings_path: Option<&Path>,
+    is_game_running: G,
+    link_fn: L,
+) -> Result<GameTweaksStatus, LauncherError>
+where
+    G: FnOnce() -> Result<bool, LauncherError>,
+    L: FnOnce(&Path, &Path) -> std::io::Result<()>,
+{
+    if is_game_running()? {
+        return Err(LauncherError::new(
+            ErrorCode::GameRunning,
+            "Close WRC 4 before resetting Game Tweaks",
+        ));
+    }
+
+    let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
+    let vanilla_tweaks = GameTweaksConfig::default();
+    reconcile_data_mix_with(&game_dir, &vanilla_tweaks, vanilla_sha256, link_fn)?;
+    persist_last_game_tweaks_nonfatal(settings_path, &vanilla_tweaks);
+    get_game_tweaks_status_with(&game_dir, vanilla_sha256)
+}
+
+#[tauri::command]
+pub async fn get_game_tweaks_status(
+    app: tauri::AppHandle,
+) -> Result<GameTweaksStatus, LauncherError> {
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let game_dir = crate::require_pinned_game_dir(&state)?;
+        get_game_tweaks_status_with(&game_dir, VANILLA_DATA_MIX_SHA256)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn apply_game_tweaks(
+    app: tauri::AppHandle,
+    tweaks: GameTweaksConfig,
+) -> Result<GameTweaksStatus, LauncherError> {
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let game_dir = crate::require_pinned_game_dir(&state)?;
+        let settings_path = default_settings_path().ok();
+        apply_game_tweaks_with(
+            &game_dir,
+            &tweaks,
+            VANILLA_DATA_MIX_SHA256,
+            settings_path.as_deref(),
+            is_wrc4_process_running,
+            hard_link_paths,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn reset_game_tweaks(app: tauri::AppHandle) -> Result<GameTweaksStatus, LauncherError> {
+    crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let game_dir = crate::require_pinned_game_dir(&state)?;
+        let settings_path = default_settings_path().ok();
+        reset_game_tweaks_with(
+            &game_dir,
+            VANILLA_DATA_MIX_SHA256,
+            settings_path.as_deref(),
+            is_wrc4_process_running,
+            hard_link_paths,
+        )
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mix::bml::{BmlAttr, serialize_bml};
+    use crate::mix::{EFLAGS_DEFLATE, MixEntry, compress_raw_deflate};
+    use crate::staging::{restore_vanilla_file_with, stage_mod_file_with};
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "wrc4_tweaks_test_{label}_{}_{seq}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).expect("create temp dir");
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn elem(name: &str, attrs: Vec<(&str, &str)>, children: Vec<BmlNode>) -> BmlNode {
+        BmlNode {
+            unk0: 0,
+            node_type: 1,
+            name: name.to_string(),
+            val: None,
+            attrs: attrs
+                .into_iter()
+                .map(|(k, v)| BmlAttr {
+                    key: k.to_string(),
+                    value: v.to_string(),
+                    unk: 0,
+                })
+                .collect(),
+            children,
+        }
+    }
+
+    fn make_entry(path: &str, doc: BmlDocument) -> MixEntry {
+        let raw = serialize_bml(&doc).expect("serialize bml");
+        let comp = compress_raw_deflate(&raw).expect("compress bml");
+        MixEntry {
+            name: path.to_string(),
+            data_off: 0,
+            comp_size: comp.len() as u32,
+            uncomp_size: raw.len() as u32,
+            eflags: EFLAGS_DEFLATE,
+            ft_hi: 0,
+            ft_lo: 0,
+            payload: comp,
+        }
+    }
+
+    fn synthetic_data_mix_bytes(mod_tag: Option<&str>, include_race: bool) -> Vec<u8> {
+        let init_doc = BmlDocument {
+            version: 0,
+            root: elem(
+                "Root",
+                vec![],
+                vec![elem(
+                    "FSM",
+                    vec![("Name", "InitFlow")],
+                    vec![
+                        elem(
+                            "State",
+                            vec![("Name", "PreLegals")],
+                            vec![elem(
+                                "Property",
+                                vec![
+                                    ("Name", "Transition"),
+                                    ("Value", "INIT_PHASE_PRE_LEGALS,Legals"),
+                                ],
+                                vec![],
+                            )],
+                        ),
+                        elem(
+                            "State",
+                            vec![("Name", "Legals")],
+                            vec![elem(
+                                "Property",
+                                vec![("Name", "AutoSkipTimeMillis"), ("Value", "3000")],
+                                vec![],
+                            )],
+                        ),
+                        elem(
+                            "State",
+                            vec![("Name", "PostLegals")],
+                            vec![elem(
+                                "Property",
+                                vec![
+                                    ("Name", "Transition"),
+                                    ("Value", "INIT_PHASE_POST_LEGALS,BigbenVideo"),
+                                ],
+                                vec![],
+                            )],
+                        ),
+                        elem(
+                            "State",
+                            vec![("Name", "PreIntro")],
+                            vec![elem(
+                                "Property",
+                                vec![
+                                    ("Name", "Transition"),
+                                    ("Value", "INIT_PHASE_PRE_INTRO,IntroVideo"),
+                                ],
+                                vec![],
+                            )],
+                        ),
+                        elem(
+                            "State",
+                            vec![("Name", "AutosaveWarning")],
+                            vec![elem(
+                                "Property",
+                                vec![("Name", "AutoSkipTimeMillis"), ("Value", "7000")],
+                                vec![],
+                            )],
+                        ),
+                    ],
+                )],
+            ),
+        };
+
+        let mut rp_scenes = vec![
+            elem(
+                "Scene",
+                vec![("Type", "Shadowmap")],
+                vec![elem(
+                    "RenderSectionName",
+                    vec![("Name", "ShadowmapSection")],
+                    vec![],
+                )],
+            ),
+            elem(
+                "Scene",
+                vec![("Type", "ShadowMapLowRes")],
+                vec![elem(
+                    "RenderSectionName",
+                    vec![("Name", "ShadowmapSectionLowRes")],
+                    vec![],
+                )],
+            ),
+            elem(
+                "Scene",
+                vec![("Type", "WaterDrop")],
+                vec![elem(
+                    "RenderSectionName",
+                    vec![("Name", "WaterDropsCockpit")],
+                    vec![],
+                )],
+            ),
+        ];
+        if include_race {
+            rp_scenes.push(elem(
+                "Scene",
+                vec![("Type", "Race")],
+                vec![
+                    elem(
+                        "RenderSectionName",
+                        vec![("Name", "OpaqueStaticSection")],
+                        vec![],
+                    ),
+                    elem("RenderSectionName", vec![("Name", "Flare")], vec![]),
+                    elem("RenderSectionName", vec![("Name", "MotionBlur")], vec![]),
+                    elem("RenderSectionName", vec![("Name", "Bloom")], vec![]),
+                    elem("RenderSectionName", vec![("Name", "Flare")], vec![]),
+                    elem("RenderSectionName", vec![("Name", "DOF")], vec![]),
+                    elem("RenderSectionName", vec![("Name", "Flare")], vec![]),
+                    elem(
+                        "RenderSectionName",
+                        vec![("Name", "WaterDropsCockpit")],
+                        vec![],
+                    ),
+                    elem("RenderSectionName", vec![("Name", "WaterDrops")], vec![]),
+                    elem("RenderSectionName", vec![("Name", "Vignetting")], vec![]),
+                ],
+            ));
+        }
+        let rp_doc = BmlDocument {
+            version: 0,
+            root: elem("RenderPipeline", vec![], rp_scenes),
+        };
+
+        let rt_doc = BmlDocument {
+            version: 0,
+            root: elem(
+                "RenderTargets",
+                vec![],
+                vec![
+                    elem(
+                        "ShadowRenderTargetSection",
+                        vec![
+                            ("RenderTargetGroup", "Shadow"),
+                            ("Enabled", "true"),
+                            ("Width", "1792"),
+                            ("Height", "896"),
+                        ],
+                        vec![],
+                    ),
+                    elem(
+                        "ShadowRenderTargetSection",
+                        vec![
+                            ("RenderTargetGroup", "LowResShadow"),
+                            ("Enabled", "true"),
+                            ("Width", "512"),
+                            ("Height", "512"),
+                        ],
+                        vec![],
+                    ),
+                    elem(
+                        "RenderTargetSection",
+                        vec![
+                            ("RenderTargetGroup", "WindshieldDropsAndDirt"),
+                            ("Enabled", "true"),
+                        ],
+                        vec![],
+                    ),
+                ],
+            ),
+        };
+
+        let dirt_doc = BmlDocument {
+            version: 0,
+            root: elem(
+                "DirtProperties",
+                vec![],
+                vec![
+                    elem(
+                        "DirtType",
+                        vec![
+                            ("id", "Fine"),
+                            ("minSpeed", "15"),
+                            ("maxSpeed", "80"),
+                            ("timeToMaxDirt", "35"),
+                        ],
+                        vec![],
+                    ),
+                    elem(
+                        "DirtType",
+                        vec![
+                            ("id", "Coarse"),
+                            ("minSpeed", "15"),
+                            ("maxSpeed", "70"),
+                            ("timeToMaxDirt", "30"),
+                        ],
+                        vec![],
+                    ),
+                ],
+            ),
+        };
+
+        let physics_doc = BmlDocument {
+            version: 0,
+            root: elem("Physics", vec![("Grip", mod_tag.unwrap_or("1.0"))], vec![]),
+        };
+
+        let archive = MixArchive {
+            version: 1,
+            flags: 1,
+            entries: vec![
+                make_entry(BML_INITPHASE, init_doc),
+                make_entry(BML_RENDERPIPELINE, rp_doc),
+                make_entry(BML_RENDERTARGETS, rt_doc),
+                make_entry(BML_DIRTPROPERTIES, dirt_doc),
+                make_entry(r"DATA\PHYSICS\CARS.BML", physics_doc),
+            ],
+        };
+        serialize_mix(&archive).expect("serialize synthetic mix")
+    }
+
+    #[test]
+    fn compose_applies_all_nine_tweaks_preserves_invariants_and_never_touches_physics() {
+        let base = synthetic_data_mix_bytes(None, true);
+        let base_archive = parse_mix(&base).expect("parse base");
+        let base_physics_payload = base_archive.entries[4].payload.clone();
+
+        let all_tweaks = GameTweaksConfig {
+            skip_intro: true,
+            disable_bloom: true,
+            disable_dof: true,
+            disable_motion_blur: true,
+            disable_lens_flare: true,
+            disable_vignetting: true,
+            shadow_quality: ShadowQualityPreset::Off,
+            disable_water_drops: true,
+            clean_car: true,
+        };
+        let composed = compose_data_mix_bytes(&base, &all_tweaks).expect("compose all tweaks");
+        let out_archive = parse_mix(&composed).expect("parse composed");
+
+        // Physics payload must be untouched byte-for-byte.
+        assert_eq!(out_archive.entries[4].payload, base_physics_payload);
+
+        let rp = find_bml_entry(&out_archive, BML_RENDERPIPELINE).expect("rp");
+        let race = rp
+            .root
+            .children
+            .iter()
+            .find(|c| c.get_attr("Type") == Some("Race"))
+            .expect("Race scene");
+        let race_names: Vec<&str> = race
+            .children
+            .iter()
+            .filter_map(|c| c.get_attr("Name"))
+            .collect();
+        assert_eq!(race_names, vec!["OpaqueStaticSection"]);
+
+        let shadow_scene = rp
+            .root
+            .children
+            .iter()
+            .find(|c| c.get_attr("Type") == Some("Shadowmap"))
+            .expect("Shadowmap scene");
+        assert!(shadow_scene.children.is_empty());
+
+        let water_scene = rp
+            .root
+            .children
+            .iter()
+            .find(|c| c.get_attr("Type") == Some("WaterDrop"))
+            .expect("WaterDrop scene");
+        assert!(water_scene.children.is_empty());
+
+        let dirt = find_bml_entry(&out_archive, BML_DIRTPROPERTIES).expect("dirt");
+        for dt in &dirt.root.children {
+            assert_eq!(dt.get_attr("timeToMaxDirt"), Some("99999"));
+            assert_eq!(dt.get_attr("minSpeed"), Some("999"));
+        }
+
+        // Verify Low and High shadow presets.
+        for (preset, exp_shadow, exp_low) in [
+            (ShadowQualityPreset::Low, ("896", "448"), ("256", "256")),
+            (
+                ShadowQualityPreset::High,
+                ("2048", "1024"),
+                ("1024", "1024"),
+            ),
+        ] {
+            let t = GameTweaksConfig {
+                shadow_quality: preset,
+                ..GameTweaksConfig::default()
+            };
+            let bytes = compose_data_mix_bytes(&base, &t).expect("compose shadow preset");
+            let arch = parse_mix(&bytes).expect("parse");
+            let rt = find_bml_entry(&arch, BML_RENDERTARGETS).expect("rt");
+            let s = rt
+                .root
+                .children
+                .iter()
+                .find(|c| c.get_attr("RenderTargetGroup") == Some("Shadow"))
+                .expect("Shadow");
+            let l = rt
+                .root
+                .children
+                .iter()
+                .find(|c| c.get_attr("RenderTargetGroup") == Some("LowResShadow"))
+                .expect("LowResShadow");
+            assert_eq!(
+                (s.get_attr("Width"), s.get_attr("Height")),
+                (Some(exp_shadow.0), Some(exp_shadow.1))
+            );
+            assert_eq!(
+                (l.get_attr("Width"), l.get_attr("Height")),
+                (Some(exp_low.0), Some(exp_low.1))
+            );
+        }
+    }
+
+    #[test]
+    fn three_layer_composition_with_staging_drift_and_atomic_abort() {
+        let guard = TempDirGuard::new("matrix");
+        let game_dir = guard.path().join("WRC 4");
+        fs::create_dir_all(&game_dir).expect("mkdir game_dir");
+        fs::write(game_dir.join("MIXFILES.LST"), "@Data.mix\r\n").expect("write lst");
+
+        let vanilla_bytes = synthetic_data_mix_bytes(None, true);
+        let vanilla_sha_static: &'static str =
+            Box::leak(sha256_bytes_hex(&vanilla_bytes).into_boxed_str());
+        fs::write(game_dir.join("Data.mix"), &vanilla_bytes).expect("write vanilla Data.mix");
+
+        let catalog = [MixFileSpec {
+            relative_path: DATA_MIX_RELATIVE_PATH,
+            vanilla_sha256: vanilla_sha_static,
+        }];
+        let settings_path = guard.path().join("settings.json");
+
+        // 1. Apply tweaks over vanilla.
+        let tweaks_a = GameTweaksConfig {
+            skip_intro: true,
+            disable_bloom: true,
+            shadow_quality: ShadowQualityPreset::Off,
+            ..GameTweaksConfig::default()
+        };
+        let status = apply_game_tweaks_with(
+            &game_dir,
+            &tweaks_a,
+            vanilla_sha_static,
+            Some(&settings_path),
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("apply over vanilla");
+        assert_eq!(status.live_state, DataMixLiveState::Tweaked);
+        assert_eq!(status.base_source, DataMixBaseSource::Vanilla);
+        assert!(status.sha_data_mix_warning);
+        assert!(status.vanilla_backup_exists);
+        let composed_v1_sha = status.expected_sha256.clone().expect("composed sha");
+
+        // 2. Stage an external Data.mix mod while tweaks are active.
+        let mod_v1_path = guard.path().join("mod_v1.mix");
+        let mod_v1_bytes = synthetic_data_mix_bytes(Some("1.5"), true);
+        let mod_v1_sha = sha256_bytes_hex(&mod_v1_bytes);
+        fs::write(&mod_v1_path, &mod_v1_bytes).expect("write mod v1");
+
+        let stg_status = stage_mod_file_with(
+            &game_dir,
+            "Data.mix",
+            mod_v1_path.to_str().expect("str"),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("stage external mod v1");
+        assert_eq!(stg_status.entries.len(), 1);
+        assert_eq!(stg_status.entries[0].deployed_sha256, mod_v1_sha);
+
+        let twk_after_stage =
+            get_game_tweaks_status_with(&game_dir, vanilla_sha_static).expect("status");
+        assert_eq!(twk_after_stage.live_state, DataMixLiveState::Tweaked);
+        assert_eq!(twk_after_stage.base_source, DataMixBaseSource::StagedMod);
+        assert_ne!(
+            twk_after_stage.live_sha256.as_deref(),
+            Some(mod_v1_sha.as_str())
+        );
+        assert_ne!(
+            twk_after_stage.live_sha256.as_deref(),
+            Some(composed_v1_sha.as_str())
+        );
+        // Verify external mod's custom Physics tag survived inside live Data.mix!
+        let live_arch = parse_mix(&fs::read(game_dir.join("Data.mix")).expect("read live"))
+            .expect("parse live");
+        let live_phys = find_bml_entry(&live_arch, r"DATA\PHYSICS\CARS.BML").expect("phys");
+        assert_eq!(live_phys.root.get_attr("Grip"), Some("1.5"));
+
+        // 3. Re-stage external Data.mix mod v2 while tweaks are active (no false conflict).
+        let mod_v2_path = guard.path().join("mod_v2.mix");
+        let mod_v2_bytes = synthetic_data_mix_bytes(Some("2.0"), true);
+        let mod_v2_sha = sha256_bytes_hex(&mod_v2_bytes);
+        fs::write(&mod_v2_path, &mod_v2_bytes).expect("write mod v2");
+        let stg_v2 = stage_mod_file_with(
+            &game_dir,
+            "Data.mix",
+            mod_v2_path.to_str().expect("str"),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("re-stage v2");
+        assert_eq!(stg_v2.entries[0].deployed_sha256, mod_v2_sha);
+
+        // 4. Stage an incompatible external Data.mix (missing Race scene) -> atomic MixPatchFailed.
+        let bad_mod_path = guard.path().join("bad_mod.mix");
+        fs::write(&bad_mod_path, synthetic_data_mix_bytes(Some("9.9"), false))
+            .expect("write bad mod");
+        let pre_fail_live = compute_file_sha256_hex(&game_dir.join("Data.mix")).expect("live sha");
+        let err = stage_mod_file_with(
+            &game_dir,
+            "Data.mix",
+            bad_mod_path.to_str().expect("str"),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect_err("incompatible mod must abort");
+        assert_eq!(err.code, ErrorCode::MixPatchFailed);
+        assert_eq!(
+            compute_file_sha256_hex(&game_dir.join("Data.mix")).expect("live sha unchanged"),
+            pre_fail_live
+        );
+
+        // 5. Reset tweaks while external mod v2 is staged -> reverts to StagedModOnly.
+        let reset_with_mod = reset_game_tweaks_with(
+            &game_dir,
+            vanilla_sha_static,
+            Some(&settings_path),
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("reset with mod");
+        assert_eq!(reset_with_mod.live_state, DataMixLiveState::StagedModOnly);
+        assert!(!reset_with_mod.sha_data_mix_warning);
+        assert_eq!(
+            reset_with_mod.live_sha256.as_deref(),
+            Some(mod_v2_sha.as_str())
+        );
+
+        // 6. Re-apply tweaks, then unstage external mod -> re-composes onto vanilla!
+        let _ = apply_game_tweaks_with(
+            &game_dir,
+            &tweaks_a,
+            vanilla_sha_static,
+            Some(&settings_path),
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("re-apply");
+        let after_unstage =
+            restore_vanilla_file_with(&game_dir, "Data.mix", &catalog, || Ok(false))
+                .expect("unstage Data.mix");
+        assert!(after_unstage.entries.is_empty());
+        let twk_after_unstage =
+            get_game_tweaks_status_with(&game_dir, vanilla_sha_static).expect("status");
+        assert_eq!(twk_after_unstage.base_source, DataMixBaseSource::Vanilla);
+        assert_eq!(twk_after_unstage.live_state, DataMixLiveState::Tweaked);
+
+        // 7. Drift detection (Steam Verify overwrites Data.mix with vanilla).
+        fs::write(game_dir.join("Data.mix"), &vanilla_bytes).expect("simulate steam verify");
+        let drifted =
+            get_game_tweaks_status_with(&game_dir, vanilla_sha_static).expect("drift status");
+        assert_eq!(drifted.live_state, DataMixLiveState::DriftedResetToVanilla);
+
+        // 8. Reset tweaks -> pure Vanilla.
+        let pure_vanilla = reset_game_tweaks_with(
+            &game_dir,
+            vanilla_sha_static,
+            Some(&settings_path),
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("reset to pure vanilla");
+        assert_eq!(pure_vanilla.live_state, DataMixLiveState::Vanilla);
+        assert!(!pure_vanilla.has_active_tweaks);
+        assert!(!pure_vanilla.sha_data_mix_warning);
+    }
+
+    #[test]
+    fn game_running_and_hardlink_fallback_and_corrupt_manifest_recovery() {
+        let guard = TempDirGuard::new("guards");
+        let game_dir = guard.path().join("WRC 4");
+        fs::create_dir_all(&game_dir).expect("mkdir");
+        fs::write(game_dir.join("MIXFILES.LST"), "@Data.mix\r\n").expect("lst");
+        let vanilla = synthetic_data_mix_bytes(None, true);
+        let vanilla_sha: &'static str = Box::leak(sha256_bytes_hex(&vanilla).into_boxed_str());
+        fs::write(game_dir.join("Data.mix"), &vanilla).expect("write");
+
+        let running_err = apply_game_tweaks_with(
+            &game_dir,
+            &GameTweaksConfig {
+                skip_intro: true,
+                ..GameTweaksConfig::default()
+            },
+            vanilla_sha,
+            None,
+            || Ok(true),
+            hard_link_paths,
+        )
+        .expect_err("game running");
+        assert_eq!(running_err.code, ErrorCode::GameRunning);
+
+        // Simulated exFAT / cross-device fallback (ERROR_NOT_SUPPORTED = 50).
+        let copy_status = apply_game_tweaks_with(
+            &game_dir,
+            &GameTweaksConfig {
+                clean_car: true,
+                ..GameTweaksConfig::default()
+            },
+            vanilla_sha,
+            None,
+            || Ok(false),
+            |_, _| Err(std::io::Error::from_raw_os_error(50)),
+        )
+        .expect("copy fallback");
+        assert_eq!(copy_status.deploy_mode, Some(DeployMode::Copy));
+
+        // Corrupt tweaks_manifest.json recovers cleanly via reset_game_tweaks_with.
+        fs::write(
+            game_dir.join(LAUNCHER_META_DIR).join(TWEAKS_MANIFEST_FILE),
+            "{corrupt",
+        )
+        .expect("corrupt manifest");
+        let recovered =
+            reset_game_tweaks_with(&game_dir, vanilla_sha, None, || Ok(false), hard_link_paths)
+                .expect("reset recovers");
+        assert_eq!(recovered.live_state, DataMixLiveState::Vanilla);
+    }
+
+    #[test]
+    #[ignore = "requires local WRC 4 Steam installation with vanilla Data.mix"]
+    fn live_vanilla_data_mix_522_bml_and_noop_round_trip() {
+        let backup = Path::new(
+            r"D:\SteamLibrary\steamapps\common\WRC 4\_wrc4_launcher\vanilla_backup\Data.mix.vanilla",
+        );
+        let live = Path::new(r"D:\SteamLibrary\steamapps\common\WRC 4\Data.mix");
+        let source = if backup.is_file() { backup } else { live };
+        let raw = fs::read(source).expect("read vanilla Data.mix");
+        assert_eq!(sha256_bytes_hex(&raw), VANILLA_DATA_MIX_SHA256);
+
+        let archive = parse_mix(&raw).expect("parse Data.mix");
+        assert_eq!(archive.entries.len(), 562);
+
+        let mut bml_count = 0usize;
+        for entry in &archive.entries {
+            if !entry.name.ends_with(".BML") || entry.eflags == crate::mix::EFLAGS_EXTERNAL {
+                continue;
+            }
+            let dec = decompress_entry(entry).expect("decompress BML");
+            let doc = parse_bml(&dec).expect("parse BML");
+            let reenc = serialize_bml(&doc).expect("serialize BML");
+            assert_eq!(reenc, dec, "BML round-trip mismatch on {}", entry.name);
+            bml_count += 1;
+        }
+        assert_eq!(bml_count, 522);
+
+        let noop = serialize_mix(&archive).expect("serialize noop Data.mix");
+        assert_eq!(
+            noop, raw,
+            "No-op Data.mix round-trip must be byte-identical"
+        );
+
+        let all_tweaks = GameTweaksConfig {
+            skip_intro: true,
+            disable_bloom: true,
+            disable_dof: true,
+            disable_motion_blur: true,
+            disable_lens_flare: true,
+            disable_vignetting: true,
+            shadow_quality: ShadowQualityPreset::Off,
+            disable_water_drops: true,
+            clean_car: true,
+        };
+        let patched = compose_data_mix_bytes(&raw, &all_tweaks).expect("compose all tweaks");
+        let patched_arch = parse_mix(&patched).expect("re-parse patched");
+        verify_post_patch_invariants(&patched_arch).expect("invariants");
+    }
+}

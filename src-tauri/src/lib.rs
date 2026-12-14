@@ -4,8 +4,10 @@ pub mod dto;
 pub mod error;
 pub mod firewall;
 pub mod game_detect;
+pub mod game_tweaks;
 pub mod graphics;
 pub mod launch;
+pub mod mix;
 pub mod save_snapshots;
 pub mod settings;
 pub mod staging;
@@ -485,6 +487,9 @@ pub fn run() {
             staging::get_staging_status,
             staging::stage_mod_file,
             staging::restore_vanilla_file,
+            game_tweaks::get_game_tweaks_status,
+            game_tweaks::apply_game_tweaks,
+            game_tweaks::reset_game_tweaks,
             asi::get_asi_status,
             asi::deploy_asi_proxy,
             asi::set_skip_stock_dialog,
