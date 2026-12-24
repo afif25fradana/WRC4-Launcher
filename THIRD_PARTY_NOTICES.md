@@ -2,7 +2,7 @@
 
 WRC4-Launcher is licensed under the [MIT License](LICENSE).
 
-This document lists the third-party Rust crates resolved from `Cargo.lock` for target `x86_64-pc-windows-msvc` (277 external crates total: 260 runtime, 17 build-only).
+This document lists the third-party Rust crates resolved from `Cargo.lock` for target `x86_64-pc-windows-msvc` (277 external crates total: 260 runtime, 17 build-only) and the 2 runtime npm packages bundled into `frontend/dist` from `frontend/package-lock.json`.
 
 ## MPL-2.0 Runtime Dependencies (Source-Availability Notice)
 
@@ -100,6 +100,18 @@ the following restrictions:
 ### Public Domain / Permissive Alternatives (`Unlicense`, `0BSD`, `CC0-1.0`, `MIT-0`)
 
 Several crates (`adler2`, `aho-corasick`, `byteorder`, `dunce`, `jiff*`, `memchr`, `same-file`, `walkdir`, `winapi-util`) offer `Unlicense`, `0BSD`, `CC0-1.0`, or `MIT-0` as alternatives alongside `MIT` or `Apache-2.0`.
+
+## Frontend Runtime Dependencies (npm)
+
+The following 2 runtime npm packages are bundled into `frontend/dist` (and embedded in release builds via `tauri/custom-protocol`). Dev-only packages in `frontend/package-lock.json` (`jsdom`, `typescript`, `vite`, `vitest`) are not shipped in release binaries.
+
+| Package | Version | SPDX License | Repository | Copyright / Attribution |
+| :--- | :--- | :--- | :--- | :--- |
+| `@tauri-apps/api` | `2.13.0` | `Apache-2.0 OR MIT` | https://github.com/tauri-apps/tauri | Copyright (c) 2017 - Present Tauri Apps Contributors; Tauri Programme within The Commons Conservancy |
+| `@tauri-apps/plugin-dialog` | `2.9.0` | `MIT OR Apache-2.0` | https://github.com/tauri-apps/plugins-workspace | 2019-2022, The Tauri Programme in the Commons Conservancy (per `LICENSE.spdx`) |
+
+- `@tauri-apps/api` (`2.13.0`) ships `LICENSE-APACHE-2.0` (Apache License 2.0) and `LICENSE-MIT` (MIT License) and is imported via `@tauri-apps/api/core`.
+- `@tauri-apps/plugin-dialog` (`2.9.0`) declares `MIT OR Apache-2.0` in `package.json` and ships `LICENSE.spdx` declaring `Apache-2.0` and `MIT` (full MIT and Apache-2.0 texts: https://opensource.org/license/mit and https://www.apache.org/licenses/LICENSE-2.0).
 
 ## Complete Dependency Inventory (277 Crates)
 

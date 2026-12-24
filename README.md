@@ -2,7 +2,7 @@
 
 Windows pre-flight configurator, graphics wrapper manager, `.MIX` mod staging tool, and Steam launch wrapper for *WRC 4: FIA World Rally Championship* (Steam AppID `256330`).
 
-A static HTML/CSS/JS + Rust desktop app built with Tauri 2 and Microsoft Edge WebView2. It runs `WRC4.exe` at standard user integrity (`asInvoker`) so Steamworks initializes, isolates elevated Windows Firewall changes, and protects `Config.ini` and vanilla `.MIX` archives from destructive edits.
+A TypeScript (Vite) + Rust desktop app built with Tauri 2 and Microsoft Edge WebView2. It runs `WRC4.exe` at standard user integrity (`asInvoker`) so Steamworks initializes, isolates elevated Windows Firewall changes, and protects `Config.ini` and vanilla `.MIX` archives from destructive edits.
 
 ![WRC 4 Launcher — 01 Pre-Flight](docs/images/01-preflight.png)
 
@@ -39,9 +39,17 @@ Get-Content .\SHA256SUMS.txt
 
 ### Building from Source
 
-Requires Windows with the MSVC build tools, Rust `1.94` or newer (`edition = "2024"`), the 32-bit `i686-pc-windows-msvc` Rust target (`rustup target add i686-pc-windows-msvc`) for the optional `version.dll` proxy, and `node` if running the frontend syntax check. No `package.json` or Node bundler is used.
+Requires Windows with the MSVC build tools, Rust `1.94` or newer (`edition = "2024"`), the 32-bit `i686-pc-windows-msvc` Rust target (`rustup target add i686-pc-windows-msvc`) for the optional `version.dll` proxy, and Node.js with `npm` (CI uses Node `26`) for the TypeScript + Vite frontend under `frontend/`.
 
 ```powershell
+# Install, type-check, test, and build the frontend bundle (frontend/dist)
+Push-Location frontend
+npm ci
+npm run lint
+npm test
+npm run build
+Pop-Location
+
 # Build and check the 32-bit version.dll proxy first (required before embed-asi)
 cargo fmt --check
 cargo clippy -p wrc4-asi --target i686-pc-windows-msvc --all-targets --locked -- -D warnings
@@ -53,13 +61,12 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --release -p wrc4-launcher --all-targets --locked --features tauri/custom-protocol,embed-asi -- -D warnings
 cargo test --workspace --locked
 cargo test -p wrc4-launcher --locked --features embed-asi
-node --check src/main.js
 
 # Build release executable with embedded 32-bit version.dll proxy
 cargo build --release --locked -p wrc4-launcher --bins --features tauri/custom-protocol,embed-asi
 ```
 
-The release executable is written to `target\release\wrc4-launcher.exe`.
+The release executable is written to `target\release\wrc4-launcher.exe`. For frontend development, run `npm run dev` inside `frontend/` (Vite dev server at `http://127.0.0.1:5173`).
 
 ## Usage Walkthrough
 

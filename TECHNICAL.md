@@ -8,7 +8,7 @@ Implementation reference for `WRC4-Launcher` (`v0.3.0`). Cargo and Tauri manifes
 
 ### Runtime & Bundling (`src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`)
 
-- **Desktop shell**: `tauri = "2.13.0"` (`tauri-build = "2.8.0"`, `tauri-plugin-dialog = "2.9.0"`), serving static assets directly from `../src` (`build.frontendDist: "../src"`, `app.withGlobalTauri: true`) with no Node.js runtime dependency or frontend bundler.
+- **Desktop shell**: `tauri = "2.13.0"` (`tauri-build = "2.8.0"`, `tauri-plugin-dialog = "2.9.0"`), bundling a modular vanilla TypeScript + Vite frontend from `frontend/` into `frontend/dist` (`build.frontendDist: "../frontend/dist"`, `build.beforeDevCommand`: `npm run dev` in `../frontend`, `build.beforeBuildCommand`: `npm run build` in `../frontend`, `build.devUrl: "http://127.0.0.1:5173"`, `app.withGlobalTauri: false`). Release executables embed `frontend/dist` via WebView2 with no Node.js runtime needed for end users; Node.js and `npm` are build/test tools only.
 - **Window geometry**: Main window (`label: "main"`, title `"WRC 4 Launcher"`) opens at `960x720` with `minWidth: 820`, `minHeight: 600`, `resizable: true`.
 - **Packaging & resources**: Portable-only configuration with `bundle.active: false` (retaining `publisher`, `copyright`, and `icon`, without NSIS or `webviewInstallMode`). `.github/workflows/release.yml` stages `LICENSE` and `THIRD_PARTY_NOTICES.md` alongside `wrc4-launcher.exe` inside the portable archive. It never stages a loose `version.dll` next to the 64-bit `wrc4-launcher.exe`; instead, `wrc4-launcher` embeds the 32-bit `wrc4_asi.dll` at compile time when built with `--features embed-asi` (`src-tauri/build.rs` resolves `target/i686-pc-windows-msvc/release/wrc4_asi.dll` and verifies PE32 + 17 `version.dll` exports).
 - **Release startup fallback**: Release builds set `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]` (`src-tauri/src/main.rs`) and catch `tauri::Builder::run` failures in `src-tauri/src/lib.rs`. On failure, the app displays a Win32 `MessageBoxW` (`"WRC 4 Launcher — Startup Error"`) asking the user to check Microsoft Edge WebView2 Runtime and exits with status `1`.
@@ -83,13 +83,16 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 - `validate_absolute_local_dir` and `validate_absolute_local_file` require local absolute paths, canonicalize them via `std::fs::canonicalize`, and strip the `\\?\` verbatim prefix via `strip_verbatim_drive_prefix`.
 - `validate_relative_path` permits only `Component::Normal` segments, rejecting empty paths, `.`, `..`, root slashes, and drive/UNC prefixes.
 
-### WebView Security & Frontend Runtime (`src-tauri/capabilities/default.json`, `src/main.js`, `src/styles.css`)
+### WebView Security & Frontend Runtime (`src-tauri/capabilities/default.json`, `frontend/`)
 
-- **CSP**: `default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
-- **Capabilities**: `capabilities/default.json` grants `"main"` window strictly `["core:default", "dialog:allow-open"]`.
-- **DOM & cloning**: `src/main.js` renders all dynamic content using `document.createElement`, `node.textContent`, and `replaceChildren` (zero `innerHTML`, `insertAdjacentHTML`, `outerHTML`, or `eval`), and clones draft state (`DEFAULT_WRC4_CONFIG`, `DEFAULT_DXVK_SETTINGS`, `configDraft`, `dxvkDraft`) via `structuredClone`.
-- **Async lock state machine (`state.busy` / `hasAnyBusyOperation()`)**: Tracks `init`, `dirPick`, `filePicker`, `configSave`, `dxvkInstall`, `dxvkConfSave`, `graphicsPrefs`, `openTarget`, `dgVoodooImport`, `wrapperRemove`, `firewall` (+ `firewallAction`), `asi`, `postLaunch`, `saveSnapshot`, `launch`, `gameTweaks` (+ `gameTweaksAction`), and `stagingTarget`. Every mutating/picker handler checks `hasAnyBusyOperation()` at entry and disables navigation-dependent controls while busy. In `handleStageModFile`, transitioning `filePicker = false` to `stagingTarget = targetRelativePath` happens synchronously with no intervening `await`.
-- **Accessibility**: `#view-title` uses `tabindex="-1"` for programmatic focus on tab transitions, data tables include `<caption class="sr-only">`, row actions have target-specific `aria-label` attributes, `<dialog id="confirm-dialog">` saves/restores `returnFocusTo`, and `src/styles.css` gates animations under `@media (prefers-reduced-motion: no-preference)` and supports `@media (forced-colors: active)`.
+- **CSP (`src-tauri/tauri.conf.json`)**:
+  - Production (`app.security.csp`): `default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
+  - Dev server (`app.security.devCsp`): `default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:5173 http://127.0.0.1:5173; style-src 'self' 'unsafe-inline'; script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` (allows Vite HMR WebSocket and injected dev styles on `127.0.0.1:5173` only during dev).
+- **Capabilities & IPC imports**: `capabilities/default.json` grants `"main"` window strictly `["core:default", "dialog:allow-open"]`. With `withGlobalTauri: false`, `frontend/src/ipc/client.ts` imports `invoke` from `@tauri-apps/api/core` and `open` from `@tauri-apps/plugin-dialog` as ES modules (no `window.__TAURI__` global).
+- **Frontend layout & build (`frontend/`)**: Modular vanilla TypeScript (`tsconfig.json`: `strict: true`, `noUncheckedIndexedAccess: true`, `noEmit: true`) bundled by Vite (`vite.config.ts`: `target: "chrome105"`, `assetsInlineLimit: 0`) under `frontend/src/`: `app/bootstrap.ts`, `core/` (`constants.ts`, `domain.ts`, `errors.ts`, `format.ts`), `dom/` (`cache.ts`, `helpers.ts`), `features/` (`config.ts`, `graphics.ts`, `mods.ts`, `play.ts`, `probes.ts`, `system.ts`, `tweaks.ts`), `ipc/` (`client.ts`, `types.ts`), `state/store.ts`, `views/shell.ts`, `main.ts`, `styles.css`, and `test/` (Vitest + `jsdom`).
+- **DOM & cloning**: `frontend/src/` renders all dynamic content using `document.createElement`, `node.textContent`, and `replaceChildren` (zero `innerHTML`, `insertAdjacentHTML`, `outerHTML`, or `eval`), and clones draft state (`DEFAULT_WRC4_CONFIG`, `DEFAULT_DXVK_SETTINGS`, `DEFAULT_GAME_TWEAKS`, `configDraft`, `dxvkDraft`, `gameTweaksDraft`) via `cloneData` (`structuredClone`).
+- **Async lock state machine (`state.busy` / `hasAnyBusyOperation()`)**: Tracks `init`, `dirPick`, `filePicker`, `configSave`, `dxvkInstall`, `dxvkConfSave`, `graphicsPrefs`, `openTarget`, `dgVoodooImport`, `wrapperRemove`, `firewall` (+ `firewallAction`), `asi`, `postLaunch`, `saveSnapshot`, `launch`, `gameTweaks` (+ `gameTweaksAction`), and `stagingTarget`. Every mutating/picker handler checks `hasAnyBusyOperation()` at entry and disables navigation-dependent controls while busy. In `handleStageModFile` (`frontend/src/features/mods.ts`), transitioning `filePicker = false` to `stagingTarget = targetRelativePath` happens synchronously with no intervening `await`.
+- **Accessibility**: `#view-title` uses `tabindex="-1"` for programmatic focus on tab transitions, data tables include `<caption class="sr-only">`, row actions have target-specific `aria-label` attributes, `<dialog id="confirm-dialog">` saves/restores `returnFocusTo`, and `frontend/src/styles.css` gates animations under `@media (prefers-reduced-motion: no-preference)` and supports `@media (forced-colors: active)`.
 
 ---
 
@@ -213,9 +216,15 @@ All commands execute blocking filesystem, network, Win32, or COM work inside `ru
 
 ### CI Checks (`.github/workflows/ci.yml`, `windows-latest`, `pwsh`)
 
-No `package.json` or JavaScript unit test suite exists in the repository; frontend verification runs `node --check src/main.js` alongside dual-arch Rust workspace checks (`i686-pc-windows-msvc` for `wrc4-asi` before `x86_64` `embed-asi` builds):
+Frontend verification runs in `frontend/` using Node `26` (`npm ci`, TypeScript type-check via `tsc --noEmit`, Vitest unit tests across 5 suites under `frontend/src/test/` with `jsdom`: `dom_and_dialogs.test.ts`, `domain_validation.test.ts`, `errors_and_ipc.test.ts`, `renderer_gating.test.ts`, `tweaks_and_staging.test.ts`, and `vite build`) alongside dual-arch Rust workspace checks (`i686-pc-windows-msvc` for `wrc4-asi` before `x86_64` `embed-asi` builds):
 
 ```powershell
+Push-Location frontend
+npm ci
+npm run lint
+npm test
+npm run build
+Pop-Location
 cargo fmt --check
 cargo clippy -p wrc4-asi --target i686-pc-windows-msvc --all-targets --locked -- -D warnings
 cargo test -p wrc4-asi --target i686-pc-windows-msvc --locked
@@ -224,12 +233,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --release -p wrc4-launcher --all-targets --locked --features tauri/custom-protocol,embed-asi -- -D warnings
 cargo test --workspace --locked
 cargo test -p wrc4-launcher --locked --features embed-asi
-node --check src/main.js
 ```
 
 ### Release Packaging (`.github/workflows/release.yml`)
 
-Triggered on `v*` tags or `workflow_dispatch`:
+Triggered on `v*` tags or `workflow_dispatch`. The workflow verifies version parity across `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json`, and `frontend/package.json`, runs the frontend checks and build (`npm ci`, `npm run lint`, `npm test`, `npm run build` in `frontend/`), then builds the Rust binaries:
 
 ```powershell
 cargo build --release --locked -p wrc4-asi --target i686-pc-windows-msvc
