@@ -8,13 +8,16 @@ pub mod game_tweaks;
 pub mod graphics;
 pub mod launch;
 pub mod mix;
+mod pe32_validator;
 pub mod save_snapshots;
 pub mod settings;
 pub mod staging;
+mod vdf;
 pub mod win32_raii;
 
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, RwLock};
 
 use tauri::Manager;
 
@@ -27,14 +30,50 @@ pub struct PinnedPaths {
     pub config_path: Option<PathBuf>,
 }
 
+#[derive(Debug)]
+pub(crate) struct OpGuard<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl Drop for OpGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct AppState {
     pinned: RwLock<PinnedPaths>,
+    settings_lock: Mutex<()>,
+    op_in_progress: AtomicBool,
 }
 
 impl AppState {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn try_begin_op(&self) -> Result<OpGuard<'_>, LauncherError> {
+        if self
+            .op_in_progress
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+        {
+            Ok(OpGuard {
+                flag: &self.op_in_progress,
+            })
+        } else {
+            Err(LauncherError::new(
+                ErrorCode::StagingConflict,
+                "Another launcher operation is already in progress. Wait for it to finish and try again.",
+            ))
+        }
+    }
+
+    pub(crate) fn lock_settings(&self) -> Result<MutexGuard<'_, ()>, LauncherError> {
+        self.settings_lock.lock().map_err(|_| {
+            LauncherError::new(ErrorCode::Win32ApiError, "AppState settings lock poisoned")
+        })
     }
 
     pub fn snapshot(&self) -> Result<PinnedPaths, LauncherError> {
@@ -146,18 +185,59 @@ pub fn canonicalize_local_path(raw: &str) -> Result<PathBuf, LauncherError> {
     Ok(canonical)
 }
 
+pub(crate) fn is_reserved_dos_name(component: &str) -> bool {
+    let stem = component
+        .split('.')
+        .next()
+        .unwrap_or(component)
+        .trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "CONIN$"
+            | "CONOUT$"
+            | "CLOCK$"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 pub fn validate_relative_path(raw: &str) -> Result<PathBuf, LauncherError> {
-    if raw.trim().is_empty() || raw.chars().any(char::is_control) {
+    if raw.trim().is_empty() || raw.contains(':') || raw.chars().any(char::is_control) {
         return Err(LauncherError::new(
             ErrorCode::InvalidGameDir,
-            "Relative path must not be empty or contain control characters",
+            "Relative path must not be empty or contain ':' or control characters",
         ));
     }
 
-    if raw
-        .split(['\\', '/'])
-        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
-    {
+    if raw.split(['\\', '/']).any(|seg| {
+        seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.ends_with('.')
+            || seg.ends_with(' ')
+            || is_reserved_dos_name(seg)
+    }) {
         return Err(LauncherError::new(
             ErrorCode::InvalidGameDir,
             "Relative path contains disallowed segment",
@@ -322,8 +402,12 @@ async fn set_manual_game_dir(
 ) -> Result<EnvironmentStatus, LauncherError> {
     run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let probe = live_environment_probe()?;
-        let status = game_detect::set_manual_game_dir_with(&path, &probe)?;
+        let status = {
+            let _settings_guard = state.lock_settings()?;
+            game_detect::set_manual_game_dir_with(&path, &probe)?
+        };
         state.pin_paths(
             status.game_dir.as_deref().map(PathBuf::from),
             Some(PathBuf::from(&status.config_path)),
@@ -351,6 +435,7 @@ async fn write_config_ini(
 ) -> Result<ConfigSaveResult, LauncherError> {
     run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let config_path = resolve_or_pin_config_path(&state)?;
         if win32_raii::is_wrc4_process_running()? {
             return Err(LauncherError::new(
@@ -581,6 +666,10 @@ mod tests {
             "Tracks//Finland.mix",
             "Tracks/",
             r"\\server\share\Data.mix",
+            "Saves/foo:stream",
+            "foo.bak ",
+            "foo.",
+            "CON .txt",
         ];
 
         for raw in invalid {
@@ -821,5 +910,23 @@ mod tests {
         assert_eq!(missing_cfg_dir.code, ErrorCode::NotFound);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn app_state_try_begin_op_rejects_concurrent_and_releases_on_drop() {
+        let state = AppState::new();
+        let first = state.try_begin_op().expect("first op acquires guard");
+        let second = state
+            .try_begin_op()
+            .expect_err("second concurrent op must be rejected");
+        assert_eq!(second.code, ErrorCode::StagingConflict);
+        assert!(second.recoverable);
+
+        drop(first);
+
+        let third = state
+            .try_begin_op()
+            .expect("op succeeds again after guard drops");
+        drop(third);
     }
 }

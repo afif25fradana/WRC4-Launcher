@@ -10,6 +10,7 @@ use crate::dto::{
 use crate::error::{ErrorCode, LauncherError};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+const MAX_SETTINGS_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,17 +68,35 @@ pub fn default_settings_path() -> Result<PathBuf, LauncherError> {
     resolve_settings_path(std::env::var_os("APPDATA").as_deref())
 }
 
-pub fn load_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(LauncherSettings::default()),
+fn read_settings_file(path: &Path) -> Result<Option<String>, LauncherError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             return Err(LauncherError::new(
                 ErrorCode::ConfigParseFailed,
-                "Failed to read settings.json",
+                "Failed to inspect settings.json",
             )
             .with_detail(err.to_string()));
         }
+    }
+    let bytes = crate::win32_raii::read_file_bounded(
+        path,
+        MAX_SETTINGS_BYTES,
+        ErrorCode::ConfigParseFailed,
+    )?;
+    String::from_utf8(bytes).map(Some).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::ConfigParseFailed,
+            "settings.json is not valid UTF-8",
+        )
+        .with_detail(err.to_string())
+    })
+}
+
+pub fn load_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
+    let Some(raw) = read_settings_file(path)? else {
+        return Ok(LauncherSettings::default());
     };
 
     let parsed: LauncherSettings = serde_json::from_str(&raw).map_err(|err| {
@@ -102,22 +121,23 @@ pub fn load_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
 }
 
 pub fn load_or_recover_corrupt_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(LauncherSettings::default()),
-        Err(err) => {
-            return Err(LauncherError::new(
-                ErrorCode::ConfigParseFailed,
-                "Failed to read settings.json",
-            )
-            .with_detail(err.to_string()));
-        }
+    let Some(raw) = read_settings_file(path)? else {
+        return Ok(LauncherSettings::default());
     };
 
-    if let Ok(parsed) = serde_json::from_str::<LauncherSettings>(&raw)
-        && parsed.schema_version == SETTINGS_SCHEMA_VERSION
-    {
-        return Ok(parsed);
+    if let Ok(parsed) = serde_json::from_str::<LauncherSettings>(&raw) {
+        if parsed.schema_version == SETTINGS_SCHEMA_VERSION {
+            return Ok(parsed);
+        }
+        if parsed.schema_version > SETTINGS_SCHEMA_VERSION {
+            return Err(LauncherError::new(
+                ErrorCode::ConfigParseFailed,
+                format!(
+                    "Unsupported settings schemaVersion: {}",
+                    parsed.schema_version
+                ),
+            ));
+        }
     }
 
     let mut corrupt_os = OsString::from(path.as_os_str());
@@ -128,32 +148,32 @@ pub fn load_or_recover_corrupt_from_path(path: &Path) -> Result<LauncherSettings
         &corrupt_path,
         ErrorCode::ConfigWriteFailed,
     )?;
-    let mut ro_guard = crate::win32_raii::FileReadOnlyGuard::clear_if_readonly(path)
-        .ok()
-        .flatten();
-    if std::fs::rename(path, &corrupt_path).is_ok() {
-        if let Some(ref mut guard) = ro_guard {
-            guard.disarm();
-        }
-    } else {
-        std::fs::copy(path, &corrupt_path).map_err(|err| {
+    let mut ro_guard = crate::win32_raii::FileReadOnlyGuard::clear_if_readonly(path)?;
+    if let Err(rename_err) = std::fs::rename(path, &corrupt_path) {
+        std::fs::copy(path, &corrupt_path).map_err(|copy_err| {
             LauncherError::new(
                 ErrorCode::ConfigWriteFailed,
                 "Failed to back up corrupt settings.json",
             )
-            .with_detail(err.to_string())
+            .with_detail(format!("rename: {rename_err}; copy: {copy_err}"))
         })?;
-        std::fs::remove_file(path).map_err(|err| {
+        std::fs::remove_file(path).map_err(|remove_err| {
             LauncherError::new(
                 ErrorCode::ConfigWriteFailed,
                 "Failed to remove corrupt settings.json after backup",
             )
-            .with_detail(err.to_string())
+            .with_detail(format!("rename: {rename_err}; remove: {remove_err}"))
         })?;
-        if let Some(ref mut guard) = ro_guard {
-            guard.disarm();
-        }
     }
+    if let Some(ref mut guard) = ro_guard {
+        guard.disarm();
+    }
+
+    eprintln!(
+        "Warning: quarantined corrupt settings file {} to {}",
+        path.display(),
+        corrupt_path.display()
+    );
 
     Ok(LauncherSettings::default())
 }
@@ -402,10 +422,11 @@ mod tests {
             r#"{"schemaVersion":99,"manualGameDir":null,"preferredAffinityMode":"Default","lastDxvkSettings":{"maxFrameRate":60,"presentInterval":1,"dpiAware":true,"allowFse":false,"enableGraphicsPipelineLibrary":"Auto"}}"#,
         )
         .expect("write bad schema");
-        let recovered_schema =
-            load_or_recover_corrupt_from_path(&bad_schema).expect("bad schema recovers");
-        assert_eq!(recovered_schema, LauncherSettings::default());
-        assert!(dir.join("bad_schema.json.corrupt").is_file());
+        let bad_schema_err = load_or_recover_corrupt_from_path(&bad_schema)
+            .expect_err("future schemaVersion must fail without quarantining");
+        assert_eq!(bad_schema_err.code, ErrorCode::ConfigParseFailed);
+        assert!(bad_schema.is_file());
+        assert!(!dir.join("bad_schema.json.corrupt").exists());
 
         let io_err = load_or_recover_corrupt_from_path(&dir).expect_err("directory must fail loud");
         assert_eq!(io_err.code, ErrorCode::ConfigParseFailed);
@@ -482,6 +503,34 @@ mod tests {
         let err = load_or_recover_corrupt_from_path(&corrupt)
             .expect_err("must propagate ConfigWriteFailed when .corrupt backup cannot be written");
         assert_eq!(err.code, ErrorCode::ConfigWriteFailed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_oversized_settings_fails_cleanly_via_read_file_bounded() {
+        let dir = unique_temp_dir("oversized");
+        let path = dir.join("settings.json");
+        let oversized = vec![b' '; (1024 * 1024) + 1];
+        std::fs::write(&path, &oversized).expect("write oversized settings");
+
+        let err = load_from_path(&path).expect_err("oversized settings must fail");
+        assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+        assert!(
+            err.message.contains("exceeds maximum"),
+            "unexpected error: {}",
+            err.message
+        );
+
+        let recover_err = load_or_recover_corrupt_from_path(&path)
+            .expect_err("oversized settings must fail without quarantining");
+        assert_eq!(recover_err.code, ErrorCode::ConfigParseFailed);
+        assert!(
+            recover_err.message.contains("exceeds maximum"),
+            "unexpected recover error: {}",
+            recover_err.message
+        );
+        assert!(!dir.join("settings.json.corrupt").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,3 +1,5 @@
+mod rollback;
+
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
@@ -7,11 +9,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tauri::Manager;
 
-use crate::dto::{SaveSnapshotFileEntry, SaveSnapshotInfo, SaveSnapshotStatus};
+use crate::dto::{SaveSnapshotInfo, SaveSnapshotStatus};
 use crate::error::{ErrorCode, LauncherError};
 use crate::game_detect;
-use crate::win32_raii;
+use crate::win32_raii::{self, TempFileGuard};
+
+use rollback::{
+    SaveRestoreRollback, TempDirGuard, prune_empty_saves_subdirs, remove_dir_all_clearing_readonly,
+};
 
 pub const SNAPSHOT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_SNAPSHOT_FILES: usize = 256;
@@ -19,7 +26,15 @@ pub const MAX_SNAPSHOT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_SNAPSHOT_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 
-static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+pub(super) static STAGING_SEQ: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveSnapshotFileEntry {
+    pub relative_path: String,
+    pub size_bytes: u64,
+    pub sha256: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,166 +44,6 @@ pub struct SaveSnapshotManifest {
     pub label: String,
     pub created_at_utc: String,
     pub files: Vec<SaveSnapshotFileEntry>,
-}
-
-struct TempDirGuard {
-    path: PathBuf,
-    armed: bool,
-}
-
-impl TempDirGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path, armed: true }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        if self.armed {
-            let _ = remove_dir_all_clearing_readonly(&self.path);
-        }
-    }
-}
-
-struct SaveRestoreRollback {
-    live_dir: PathBuf,
-    backup_dir: PathBuf,
-    previous_files: Vec<String>,
-    created_files: Vec<String>,
-    created_dirs: Vec<String>,
-    armed: bool,
-}
-
-impl SaveRestoreRollback {
-    fn stage(live_dir: &Path, snapshots_dir: &Path) -> Result<Self, LauncherError> {
-        std::fs::create_dir_all(snapshots_dir).map_err(|err| {
-            LauncherError::new(
-                ErrorCode::SaveSnapshotIoFailed,
-                "Failed to prepare snapshot directory for rollback",
-            )
-            .with_detail(err.to_string())
-        })?;
-        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-        let backup_dir = snapshots_dir.join(format!(".tmp-rollback-{}-{seq}", std::process::id()));
-        std::fs::create_dir_all(&backup_dir).map_err(|err| {
-            LauncherError::new(
-                ErrorCode::SaveSnapshotIoFailed,
-                "Failed to create rollback staging directory",
-            )
-            .with_detail(err.to_string())
-        })?;
-
-        let mut guard = Self {
-            live_dir: live_dir.to_path_buf(),
-            backup_dir: backup_dir.clone(),
-            previous_files: Vec::new(),
-            created_files: Vec::new(),
-            created_dirs: Vec::new(),
-            armed: true,
-        };
-
-        if live_dir.exists() {
-            let live_entries = collect_live_save_files(live_dir)?;
-            for (rel, _) in live_entries {
-                let src = join_relative_path(live_dir, &rel)?;
-                let dst = join_relative_path(&backup_dir, &rel)?;
-                win32_raii::copy_file_atomic_with_code(
-                    &dst,
-                    &src,
-                    ErrorCode::SaveSnapshotIoFailed,
-                )?;
-                guard.previous_files.push(rel);
-            }
-        }
-
-        Ok(guard)
-    }
-
-    fn record_target_dir_creation(&mut self, rel_file: &str) {
-        let mut parts: Vec<&str> = rel_file.split('/').collect();
-        if parts.len() <= 1 {
-            return;
-        }
-        parts.pop();
-        let mut current = String::new();
-        for part in parts {
-            if !current.is_empty() {
-                current.push('/');
-            }
-            current.push_str(part);
-            if !self
-                .created_dirs
-                .iter()
-                .any(|d| d.eq_ignore_ascii_case(&current))
-            {
-                let candidate = self.live_dir.join(current.replace('/', "\\"));
-                if !candidate.exists() {
-                    self.created_dirs.push(current.clone());
-                }
-            }
-        }
-    }
-
-    fn record_written_file(&mut self, rel_file: &str) {
-        if !self
-            .previous_files
-            .iter()
-            .any(|p| p.eq_ignore_ascii_case(rel_file))
-            && !self
-                .created_files
-                .iter()
-                .any(|p| p.eq_ignore_ascii_case(rel_file))
-        {
-            self.created_files.push(rel_file.to_string());
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.armed = false;
-        let _ = remove_dir_all_clearing_readonly(&self.backup_dir);
-    }
-}
-
-impl Drop for SaveRestoreRollback {
-    fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-
-        for rel in self.created_files.iter().rev() {
-            if let Ok(path) = join_relative_path(&self.live_dir, rel) {
-                let _ = win32_raii::remove_file_if_exists_clearing_readonly(
-                    &path,
-                    ErrorCode::SaveSnapshotIoFailed,
-                );
-            }
-        }
-
-        for rel_dir in self.created_dirs.iter().rev() {
-            if let Ok(dir_path) = join_relative_path(&self.live_dir, rel_dir) {
-                let _ = std::fs::remove_dir(&dir_path);
-            }
-        }
-
-        for rel in &self.previous_files {
-            if let (Ok(src), Ok(dst)) = (
-                join_relative_path(&self.backup_dir, rel),
-                join_relative_path(&self.live_dir, rel),
-            ) {
-                let _ = win32_raii::copy_file_atomic_with_code(
-                    &dst,
-                    &src,
-                    ErrorCode::SaveSnapshotIoFailed,
-                );
-            }
-        }
-
-        let _ = remove_dir_all_clearing_readonly(&self.backup_dir);
-    }
 }
 
 pub fn default_live_save_dir() -> Result<PathBuf, LauncherError> {
@@ -203,41 +58,16 @@ pub fn default_snapshots_dir() -> Result<PathBuf, LauncherError> {
         .join("save_snapshots"))
 }
 
-fn is_reserved_dos_name(component: &str) -> bool {
-    let stem = component.split('.').next().unwrap_or(component);
-    let upper = stem.to_ascii_uppercase();
-    matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
 pub(crate) fn validate_save_relative_path(raw: &str) -> Result<String, LauncherError> {
-    if raw.is_empty() || raw.contains('\\') || raw.starts_with('/') || raw.ends_with('/') {
+    if raw.is_empty()
+        || raw.contains('\\')
+        || raw.contains(':')
+        || raw.starts_with('/')
+        || raw.ends_with('/')
+    {
         return Err(LauncherError::new(
             ErrorCode::SaveSnapshotInvalid,
-            "Save relative path must use forward slashes without leading or trailing slashes",
+            "Save relative path must use forward slashes without leading/trailing slashes or ':'",
         )
         .with_detail(raw.to_string()));
     }
@@ -249,9 +79,9 @@ pub(crate) fn validate_save_relative_path(raw: &str) -> Result<String, LauncherE
 
     let parts: Vec<&str> = raw.split('/').collect();
     if parts.is_empty()
-        || parts
-            .iter()
-            .any(|p| p.is_empty() || *p == "." || *p == "..")
+        || parts.iter().any(|p| {
+            p.is_empty() || *p == "." || *p == ".." || p.ends_with('.') || p.ends_with(' ')
+        })
     {
         return Err(LauncherError::new(
             ErrorCode::SaveSnapshotInvalid,
@@ -261,7 +91,7 @@ pub(crate) fn validate_save_relative_path(raw: &str) -> Result<String, LauncherE
     }
 
     for part in &parts {
-        if is_reserved_dos_name(part) {
+        if crate::is_reserved_dos_name(part) {
             return Err(LauncherError::new(
                 ErrorCode::SaveSnapshotInvalid,
                 "Save relative path contains reserved DOS device name",
@@ -319,7 +149,7 @@ pub(crate) fn validate_snapshot_id(snapshot_id: &str) -> Result<(), LauncherErro
     Ok(())
 }
 
-fn join_relative_path(base: &Path, rel: &str) -> Result<PathBuf, LauncherError> {
+pub(super) fn join_relative_path(base: &Path, rel: &str) -> Result<PathBuf, LauncherError> {
     let validated = validate_save_relative_path(rel)?;
     let mut out = base.to_path_buf();
     for part in validated.split('/') {
@@ -475,16 +305,12 @@ fn sha256_file_bounded(path: &Path, max_bytes: u64) -> Result<(u64, String), Lau
         hasher.update(&buf[..n]);
     }
 
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut hex, "{byte:02x}");
-    }
-    Ok((total, hex))
+    Ok((total, win32_raii::format_sha256_hex(&hasher.finalize())))
 }
 
-fn collect_live_save_files(live_dir: &Path) -> Result<Vec<(String, u64)>, LauncherError> {
+pub(super) fn collect_live_save_files(
+    live_dir: &Path,
+) -> Result<Vec<(String, u64)>, LauncherError> {
     if !live_dir.exists() {
         return Ok(Vec::new());
     }
@@ -698,7 +524,7 @@ fn read_and_validate_manifest(
             )
             .with_detail(entry.relative_path.clone()));
         }
-        if !seen.insert(normalized.clone()) {
+        if !seen.insert(normalized.to_ascii_lowercase()) {
             return Err(LauncherError::new(
                 ErrorCode::SaveSnapshotInvalid,
                 "Snapshot manifest contains duplicate relativePath",
@@ -737,66 +563,6 @@ fn read_and_validate_manifest(
     Ok(manifest)
 }
 
-fn remove_dir_all_clearing_readonly(dir: &Path) -> Result<(), LauncherError> {
-    if !dir.exists() {
-        return Ok(());
-    }
-    let entries = std::fs::read_dir(dir).map_err(|err| {
-        LauncherError::new(
-            ErrorCode::SaveSnapshotIoFailed,
-            "Failed to read directory for removal",
-        )
-        .with_detail(format!("{}: {err}", dir.display()))
-    })?;
-    for entry in entries {
-        let entry = entry.map_err(|err| {
-            LauncherError::new(
-                ErrorCode::SaveSnapshotIoFailed,
-                "Failed to read directory entry for removal",
-            )
-            .with_detail(err.to_string())
-        })?;
-        let path = entry.path();
-        let meta = std::fs::symlink_metadata(&path).map_err(|err| {
-            LauncherError::new(
-                ErrorCode::SaveSnapshotIoFailed,
-                "Failed to inspect entry for removal",
-            )
-            .with_detail(format!("{}: {err}", path.display()))
-        })?;
-        if meta.is_dir() {
-            remove_dir_all_clearing_readonly(&path)?;
-        } else {
-            win32_raii::remove_file_if_exists_clearing_readonly(
-                &path,
-                ErrorCode::SaveSnapshotIoFailed,
-            )?;
-        }
-    }
-    std::fs::remove_dir(dir).map_err(|err| {
-        LauncherError::new(
-            ErrorCode::SaveSnapshotIoFailed,
-            "Failed to remove directory",
-        )
-        .with_detail(format!("{}: {err}", dir.display()))
-    })
-}
-
-fn prune_empty_saves_subdirs(dir: &Path) {
-    if !dir.is_dir() {
-        return;
-    }
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                prune_empty_saves_subdirs(&path);
-                let _ = std::fs::remove_dir(&path);
-            }
-        }
-    }
-}
-
 pub(crate) fn list_save_snapshots_with(
     live_dir: &Path,
     snapshots_dir: &Path,
@@ -826,7 +592,17 @@ pub(crate) fn list_save_snapshots_with(
                 .with_detail(err.to_string())
             })?;
             let path = entry.path();
-            if !path.is_dir() {
+            let meta = match std::fs::symlink_metadata(&path) {
+                Ok(m) => m,
+                Err(err) => {
+                    eprintln!(
+                        "Skipping unreadable save snapshot entry '{}': {err}",
+                        path.display()
+                    );
+                    continue;
+                }
+            };
+            if !meta.is_dir() {
                 continue;
             }
             let name = entry.file_name();
@@ -837,8 +613,16 @@ pub(crate) fn list_save_snapshots_with(
             if validate_snapshot_id(&name_str).is_err() {
                 continue;
             }
-            let Ok(manifest) = read_and_validate_manifest(&path, &name_str) else {
-                continue;
+            let manifest = match read_and_validate_manifest(&path, &name_str) {
+                Ok(m) => m,
+                Err(err) => {
+                    eprintln!(
+                        "Skipping corrupt save snapshot '{name_str}': {} ({})",
+                        err.message,
+                        err.detail.as_deref().unwrap_or("no detail")
+                    );
+                    continue;
+                }
             };
             let total_bytes = manifest.files.iter().map(|f| f.size_bytes).sum();
             snapshots.push(SaveSnapshotInfo {
@@ -868,13 +652,24 @@ pub(crate) fn list_save_snapshots_with(
     })
 }
 
-pub(crate) fn create_save_snapshot_with(
+pub(crate) fn create_save_snapshot_with<F>(
     live_dir: &Path,
     snapshots_dir: &Path,
     label: Option<String>,
+    game_running_check: F,
     steam_cloud_active: bool,
     steam_cloud_warning: Option<String>,
-) -> Result<SaveSnapshotStatus, LauncherError> {
+) -> Result<SaveSnapshotStatus, LauncherError>
+where
+    F: FnOnce() -> Result<bool, LauncherError>,
+{
+    if game_running_check()? {
+        return Err(LauncherError::new(
+            ErrorCode::GameRunning,
+            "Close WRC 4 before creating a save snapshot",
+        ));
+    }
+
     let live_files = collect_live_save_files(live_dir)?;
     if live_files.is_empty() {
         return Err(LauncherError::new(
@@ -907,7 +702,8 @@ pub(crate) fn create_save_snapshot_with(
     let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
     let staging_dir =
         snapshots_dir.join(format!(".tmp-{snapshot_id}-{}-{seq}", std::process::id()));
-    std::fs::create_dir_all(staging_dir.join("payload")).map_err(|err| {
+    let payload_dir = staging_dir.join("payload");
+    std::fs::create_dir_all(&payload_dir).map_err(|err| {
         LauncherError::new(
             ErrorCode::SaveSnapshotIoFailed,
             "Failed to create snapshot staging directory",
@@ -917,11 +713,46 @@ pub(crate) fn create_save_snapshot_with(
     let mut staging_guard = TempDirGuard::new(staging_dir.clone());
 
     let mut manifest_entries = Vec::with_capacity(live_files.len());
+    let mut total_streamed: u64 = 0;
     for (rel, _) in &live_files {
+        win32_raii::reject_reparse_points_under(
+            live_dir,
+            Path::new(rel),
+            ErrorCode::SaveSnapshotInvalid,
+        )?;
         let src = join_relative_path(live_dir, rel)?;
-        let (size_bytes, sha256) = sha256_file_bounded(&src, MAX_SNAPSHOT_FILE_BYTES)?;
-        let dst = join_relative_path(&staging_dir.join("payload"), rel)?;
-        win32_raii::copy_file_atomic_with_code(&dst, &src, ErrorCode::SaveSnapshotIoFailed)?;
+        let dst = join_relative_path(&payload_dir, rel)?;
+        if let Some(parent) = dst.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                LauncherError::new(
+                    ErrorCode::SaveSnapshotIoFailed,
+                    "Failed to create snapshot payload directory",
+                )
+                .with_detail(err.to_string())
+            })?;
+        }
+        let dst_tmp = win32_raii::next_temp_path(&dst, ErrorCode::SaveSnapshotIoFailed)?;
+        let mut tmp_guard = TempFileGuard::new(dst_tmp.clone());
+        let (size_bytes, sha256) = win32_raii::stream_copy_and_hash_bounded(
+            &src,
+            &dst_tmp,
+            MAX_SNAPSHOT_FILE_BYTES,
+            ErrorCode::SaveSnapshotIoFailed,
+        )?;
+        total_streamed = total_streamed.checked_add(size_bytes).ok_or_else(|| {
+            LauncherError::new(
+                ErrorCode::SaveSnapshotInvalid,
+                "Save total byte size overflow",
+            )
+        })?;
+        if total_streamed > MAX_SNAPSHOT_TOTAL_BYTES {
+            return Err(LauncherError::new(
+                ErrorCode::SaveSnapshotInvalid,
+                "Save tree exceeds maximum total snapshot size",
+            ));
+        }
+        win32_raii::replace_file_atomic_with_code(&dst, &dst_tmp, ErrorCode::SaveSnapshotIoFailed)?;
+        tmp_guard.disarm();
         manifest_entries.push(SaveSnapshotFileEntry {
             relative_path: rel.clone(),
             size_bytes,
@@ -1020,12 +851,17 @@ where
     let payload_root = snapshot_dir.join("payload");
     win32_raii::reject_reparse_point(&payload_root, ErrorCode::SaveSnapshotInvalid)?;
 
-    // Verify all payload files and SHA-256 digests before mutating live_dir.
+    // Verify all payload files, reparse-point safety, and SHA-256 digests before mutating live_dir.
     let mut verified_pairs: Vec<(String, PathBuf, PathBuf)> =
         Vec::with_capacity(manifest.files.len());
     for entry in &manifest.files {
+        let rel_path = Path::new(&entry.relative_path);
+        win32_raii::reject_reparse_points_under(
+            &payload_root,
+            rel_path,
+            ErrorCode::SaveSnapshotInvalid,
+        )?;
         let src = join_relative_path(&payload_root, &entry.relative_path)?;
-        win32_raii::reject_reparse_point(&src, ErrorCode::SaveSnapshotInvalid)?;
         let (actual_size, actual_hash) = sha256_file_bounded(&src, MAX_SNAPSHOT_FILE_BYTES)?;
         if actual_size != entry.size_bytes || actual_hash != entry.sha256 {
             return Err(LauncherError::new(
@@ -1034,6 +870,11 @@ where
             )
             .with_detail(entry.relative_path.clone()));
         }
+        win32_raii::reject_reparse_points_under(
+            live_dir,
+            rel_path,
+            ErrorCode::SaveSnapshotInvalid,
+        )?;
         let dst = join_relative_path(live_dir, &entry.relative_path)?;
         verified_pairs.push((entry.relative_path.clone(), src, dst));
     }
@@ -1045,6 +886,7 @@ where
             live_dir,
             snapshots_dir,
             Some("Auto pre-restore backup".to_string()),
+            || Ok(false),
             steam_cloud_active,
             steam_cloud_warning.clone(),
         )?;
@@ -1060,6 +902,7 @@ where
     win32_raii::reject_reparse_point(live_dir, ErrorCode::SaveSnapshotInvalid)?;
 
     let mut rollback = SaveRestoreRollback::stage(live_dir, snapshots_dir)?;
+    rollback.arm();
 
     for (rel, src, dst) in &verified_pairs {
         rollback.record_target_dir_creation(rel);
@@ -1074,6 +917,11 @@ where
         .collect();
     for (live_rel, _) in &existing_live {
         if !manifest_rels.contains(&live_rel.to_ascii_lowercase()) {
+            win32_raii::reject_reparse_points_under(
+                live_dir,
+                Path::new(live_rel),
+                ErrorCode::SaveSnapshotInvalid,
+            )?;
             let target = join_relative_path(live_dir, live_rel)?;
             win32_raii::remove_file_if_exists_clearing_readonly(
                 &target,
@@ -1081,7 +929,7 @@ where
             )?;
         }
     }
-    prune_empty_saves_subdirs(&live_dir.join("Saves"));
+    prune_empty_saves_subdirs(&live_dir.join("Saves"))?;
 
     rollback.disarm();
 
@@ -1163,9 +1011,12 @@ pub async fn list_save_snapshots() -> Result<SaveSnapshotStatus, LauncherError> 
 
 #[tauri::command]
 pub async fn create_save_snapshot(
+    app: tauri::AppHandle,
     label: Option<String>,
 ) -> Result<SaveSnapshotStatus, LauncherError> {
     crate::run_blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let _op = state.try_begin_op()?;
         let live_dir = default_live_save_dir()?;
         let snapshots_dir = default_snapshots_dir()?;
         let (steam_cloud_active, steam_cloud_warning) = current_steam_cloud_status();
@@ -1173,6 +1024,7 @@ pub async fn create_save_snapshot(
             &live_dir,
             &snapshots_dir,
             label,
+            win32_raii::is_wrc4_process_running,
             steam_cloud_active,
             steam_cloud_warning,
         )
@@ -1182,9 +1034,12 @@ pub async fn create_save_snapshot(
 
 #[tauri::command]
 pub async fn restore_save_snapshot(
+    app: tauri::AppHandle,
     snapshot_id: String,
 ) -> Result<SaveSnapshotStatus, LauncherError> {
     crate::run_blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let _op = state.try_begin_op()?;
         let live_dir = default_live_save_dir()?;
         let snapshots_dir = default_snapshots_dir()?;
         let (steam_cloud_active, steam_cloud_warning) = current_steam_cloud_status();
@@ -1202,9 +1057,12 @@ pub async fn restore_save_snapshot(
 
 #[tauri::command]
 pub async fn delete_save_snapshot(
+    app: tauri::AppHandle,
     snapshot_id: String,
 ) -> Result<SaveSnapshotStatus, LauncherError> {
     crate::run_blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let _op = state.try_begin_op()?;
         let live_dir = default_live_save_dir()?;
         let snapshots_dir = default_snapshots_dir()?;
         let (steam_cloud_active, steam_cloud_warning) = current_steam_cloud_status();
@@ -1252,6 +1110,7 @@ mod tests {
             &live,
             &snaps,
             Some("Fresh profile".to_string()),
+            || Ok(false),
             false,
             None,
         )
@@ -1266,6 +1125,12 @@ mod tests {
             read_and_validate_manifest(&snap_dir, &status.snapshots[0].id).expect("manifest valid");
         assert_eq!(manifest.files.len(), 1);
         assert_eq!(manifest.files[0].relative_path, "Saves/Career");
+        let (_, actual_hash) = sha256_file_bounded(
+            &snap_dir.join("payload").join("Saves").join("Career"),
+            MAX_SNAPSHOT_FILE_BYTES,
+        )
+        .expect("hash payload");
+        assert_eq!(manifest.files[0].sha256, actual_hash);
         assert!(!snap_dir.join("payload").join("Config.ini").exists());
         assert!(!snap_dir.join("payload").join("Config.ini.bak").exists());
         assert!(
@@ -1278,9 +1143,26 @@ mod tests {
         let empty_live = root.join("empty_live");
         std::fs::create_dir_all(&empty_live).expect("mkdir empty_live");
         std::fs::write(empty_live.join("Config.ini"), b"only-config").expect("write Config.ini");
-        let empty_err = create_save_snapshot_with(&empty_live, &snaps, None, false, None)
-            .expect_err("zero save files must fail NotFound");
+        let empty_err =
+            create_save_snapshot_with(&empty_live, &snaps, None, || Ok(false), false, None)
+                .expect_err("zero save files must fail NotFound");
         assert_eq!(empty_err.code, ErrorCode::NotFound);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn h10_create_snapshot_blocks_when_game_running() {
+        let root = unique_temp_dir("h10_running");
+        let live = root.join("live");
+        let snaps = root.join("snaps");
+        std::fs::create_dir_all(live.join("Saves")).expect("mkdir Saves");
+        std::fs::write(live.join("Saves").join("Career"), b"career").expect("write Career");
+
+        let err = create_save_snapshot_with(&live, &snaps, None, || Ok(true), false, None)
+            .expect_err("running game must block snapshot creation");
+        assert_eq!(err.code, ErrorCode::GameRunning);
+        assert!(!snaps.exists(), "snapshots dir must not be created");
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -1295,8 +1177,15 @@ mod tests {
         std::fs::write(live.join("Saves").join("Career"), b"career-t1").expect("write Career");
         std::fs::write(live.join("Config.ini"), b"config-keep").expect("write Config.ini");
 
-        let s1 = create_save_snapshot_with(&live, &snaps, Some("T1".to_string()), false, None)
-            .expect("create T1");
+        let s1 = create_save_snapshot_with(
+            &live,
+            &snaps,
+            Some("T1".to_string()),
+            || Ok(false),
+            false,
+            None,
+        )
+        .expect("create T1");
         let t1_id = s1.snapshots[0].id.clone();
 
         std::fs::write(live.join("Saves").join("Career"), b"career-t2").expect("update Career");
@@ -1353,8 +1242,15 @@ mod tests {
         std::fs::create_dir_all(live.join("Saves")).expect("mkdir");
         std::fs::write(live.join("Saves").join("Career"), b"live-v1").expect("write");
 
-        let created = create_save_snapshot_with(&live, &snaps, Some("V1".to_string()), false, None)
-            .expect("create");
+        let created = create_save_snapshot_with(
+            &live,
+            &snaps,
+            Some("V1".to_string()),
+            || Ok(false),
+            false,
+            None,
+        )
+        .expect("create");
         let snap_id = created.snapshots[0].id.clone();
 
         std::fs::write(live.join("Saves").join("Career"), b"live-v2").expect("update live");
@@ -1401,12 +1297,17 @@ mod tests {
         .expect("write NewFile.dat");
         std::fs::write(live.join("Settings.dat"), b"settings-snap").expect("write Settings.dat");
 
-        let created =
-            create_save_snapshot_with(&live, &snaps, Some("Full".to_string()), false, None)
-                .expect("create");
+        let created = create_save_snapshot_with(
+            &live,
+            &snaps,
+            Some("Full".to_string()),
+            || Ok(false),
+            false,
+            None,
+        )
+        .expect("create");
         let snap_id = created.snapshots[0].id.clone();
 
-        // Mutate live state so Career exists with different content, while PartyRally/NewFile.dat and PartyRally/ do not exist.
         std::fs::write(live.join("Saves").join("Career"), b"career-live-before")
             .expect("overwrite Career");
         std::fs::remove_dir_all(live.join("Saves").join("PartyRally")).expect("remove PartyRally");
@@ -1459,6 +1360,58 @@ mod tests {
     }
 
     #[test]
+    fn h12_staged_rollback_drop_skips_live_restore_and_failure_preserves_backup_dir() {
+        let root = unique_temp_dir("h12_rollback");
+        let live = root.join("live");
+        let snaps = root.join("snaps");
+        std::fs::create_dir_all(live.join("Saves")).expect("mkdir Saves");
+        std::fs::write(live.join("Saves").join("Career"), b"live-orig").expect("write Career");
+
+        // Unarmed (staged) drop must leave live file untouched and remove backup dir.
+        let staged = SaveRestoreRollback::stage(&live, &snaps).expect("stage");
+        std::fs::write(live.join("Saves").join("Career"), b"external-change").expect("modify");
+        drop(staged);
+        assert_eq!(
+            std::fs::read(live.join("Saves").join("Career")).expect("read Career"),
+            b"external-change",
+            "unarmed rollback drop must not overwrite live files"
+        );
+        let remaining_tmps: Vec<_> = std::fs::read_dir(&snaps)
+            .expect("read snaps")
+            .filter_map(|e| e.ok())
+            .collect();
+        assert!(remaining_tmps.is_empty(), "staged backup dir cleaned up");
+
+        // Armed rollback failure must preserve backup_dir with original payload.
+        let mut armed = SaveRestoreRollback::stage(&live, &snaps).expect("stage 2");
+        armed.arm();
+        let ok = armed.rollback_with(|_, _| {
+            Err(LauncherError::new(
+                ErrorCode::SaveSnapshotIoFailed,
+                "simulated restore copy failure",
+            ))
+        });
+        assert!(!ok, "failed restore copy must report false");
+        let preserved_backups: Vec<_> = std::fs::read_dir(&snaps)
+            .expect("read snaps")
+            .filter_map(|e| e.ok())
+            .collect();
+        assert_eq!(
+            preserved_backups.len(),
+            1,
+            "backup_dir must be preserved on rollback failure"
+        );
+        let preserved_career = preserved_backups[0].path().join("Saves").join("Career");
+        assert_eq!(
+            std::fs::read(preserved_career).expect("read preserved backup"),
+            b"external-change"
+        );
+        armed.disarm();
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn rejects_traversal_reserved_ids_and_deletes_snapshots() {
         assert_eq!(
             validate_snapshot_id("../escape")
@@ -1489,7 +1442,8 @@ mod tests {
         std::fs::create_dir_all(live.join("Saves")).expect("mkdir");
         std::fs::write(live.join("Saves").join("Career"), b"data").expect("write");
 
-        let created = create_save_snapshot_with(&live, &snaps, None, false, None).expect("create");
+        let created = create_save_snapshot_with(&live, &snaps, None, || Ok(false), false, None)
+            .expect("create");
         let id = created.snapshots[0].id.clone();
 
         let after_del = delete_save_snapshot_with(&live, &snaps, &id, false, None).expect("delete");
@@ -1511,12 +1465,17 @@ mod tests {
         std::fs::create_dir_all(live.join("Saves")).expect("mkdir");
         std::fs::write(live.join("Saves").join("Career"), b"data").expect("write");
 
-        let created =
-            create_save_snapshot_with(&live, &snaps, Some("Valid".to_string()), false, None)
-                .expect("create valid");
+        let created = create_save_snapshot_with(
+            &live,
+            &snaps,
+            Some("Valid".to_string()),
+            || Ok(false),
+            false,
+            None,
+        )
+        .expect("create valid");
         let valid_id = created.snapshots[0].id.clone();
 
-        // Add a stray invalid-ID folder and a corrupt manifest folder.
         std::fs::create_dir_all(snaps.join(".stray-hidden")).expect("mkdir stray");
         let corrupt_dir = snaps.join("20261207-000000-corrupt");
         std::fs::create_dir_all(&corrupt_dir).expect("mkdir corrupt");
@@ -1527,7 +1486,6 @@ mod tests {
         assert_eq!(listed.snapshots.len(), 1);
         assert_eq!(listed.snapshots[0].id, valid_id);
 
-        // Strict validation still fails loud on restore/delete of corrupt/invalid IDs.
         let restore_corrupt = restore_save_snapshot_with(
             &live,
             &snaps,
@@ -1551,27 +1509,24 @@ mod tests {
         std::fs::write(live.join("Settings.dat"), b"old-settings").expect("write Settings.dat");
         std::fs::write(live.join("Saves").join("Career"), b"old-career").expect("write Career");
 
-        let created =
-            create_save_snapshot_with(&live, &snaps, Some("Snap".to_string()), false, None)
-                .expect("create");
+        let created = create_save_snapshot_with(
+            &live,
+            &snaps,
+            Some("Snap".to_string()),
+            || Ok(false),
+            false,
+            None,
+        )
+        .expect("create");
         let snap_id = created.snapshots[0].id.clone();
 
-        // Simulate manifest with lowercase relative path while live has mixed-case Settings.dat
         let manifest_path = snaps.join(&snap_id).join("manifest.json");
         let manifest_raw = std::fs::read_to_string(&manifest_path).expect("read manifest");
         let lower_manifest = manifest_raw.replace("Settings.dat", "settings.dat");
         std::fs::write(&manifest_path, lower_manifest).expect("write lower manifest");
-        let snap_files_dir = snaps.join(&snap_id).join("files");
-        if snap_files_dir.join("Settings.dat").exists() {
-            let bytes = std::fs::read(snap_files_dir.join("Settings.dat")).expect("read snap");
-            let _ = std::fs::remove_file(snap_files_dir.join("Settings.dat"));
-            std::fs::write(snap_files_dir.join("settings.dat"), bytes).expect("write lower snap");
-        }
 
-        // Add a genuinely stale file on live
         std::fs::write(live.join("Saves").join("StaleFile"), b"stale").expect("write stale");
 
-        // 1. Failing restore must roll back Settings.dat without deleting it
         let err = restore_save_snapshot_with_ops(
             &live,
             &snaps,
@@ -1600,7 +1555,6 @@ mod tests {
             b"old-settings"
         );
 
-        // 2. Successful restore must keep settings.dat (not delete it as stale) and remove StaleFile
         restore_save_snapshot_with(&live, &snaps, &snap_id, || Ok(false), false, None)
             .expect("restore");
         assert!(
@@ -1612,6 +1566,146 @@ mod tests {
             "StaleFile must be removed"
         );
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn m13_rejects_ads_trailing_dots_spaces_reserved_dos_and_case_dup_manifest() {
+        for bad in [
+            "Saves/foo:stream",
+            "Saves/foo.bak ",
+            "Saves/foo.",
+            "Saves/CON .txt",
+            "Saves/CONIN$",
+            "Saves/CONOUT$",
+            "Saves/CLOCK$",
+        ] {
+            let err = validate_save_relative_path(bad)
+                .expect_err(&format!("expected rejection for {bad:?}"));
+            assert_eq!(err.code, ErrorCode::SaveSnapshotInvalid, "path={bad:?}");
+        }
+
+        let root = unique_temp_dir("m13_case_dup");
+        let snap_id = "20261207-000000-dup";
+        let snap_dir = root.join(snap_id);
+        std::fs::create_dir_all(&snap_dir).expect("mkdir snap");
+        let zero_sha = "0".repeat(64);
+        let manifest_json = serde_json::json!({
+            "schemaVersion": 1,
+            "id": snap_id,
+            "label": "Dup",
+            "createdAtUtc": "2026-12-07T00:00:00Z",
+            "files": [
+                { "relativePath": "Saves/Career", "sizeBytes": 1, "sha256": zero_sha },
+                { "relativePath": "Saves/career", "sizeBytes": 1, "sha256": zero_sha }
+            ]
+        });
+        std::fs::write(
+            snap_dir.join("manifest.json"),
+            serde_json::to_vec(&manifest_json).expect("json"),
+        )
+        .expect("write manifest");
+
+        let err = read_and_validate_manifest(&snap_dir, snap_id)
+            .expect_err("case-insensitive duplicate manifest entries must be rejected");
+        assert_eq!(err.code, ErrorCode::SaveSnapshotInvalid);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn h5_prune_and_remove_dir_do_not_traverse_junctions() {
+        let root = unique_temp_dir("h5_junction");
+        let target = root.join("outside_target");
+        let nested_empty = target.join("empty_sub");
+        std::fs::create_dir_all(&nested_empty).expect("mkdir target empty_sub");
+
+        let saves_dir = root.join("live").join("Saves");
+        std::fs::create_dir_all(&saves_dir).expect("mkdir Saves");
+        let link = saves_dir.join("Linked");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J must succeed");
+
+        let prune_err = prune_empty_saves_subdirs(&saves_dir)
+            .expect_err("prune_empty_saves_subdirs must reject junction");
+        assert_eq!(prune_err.code, ErrorCode::SaveSnapshotInvalid);
+        assert!(
+            nested_empty.exists(),
+            "prune_empty_saves_subdirs must not delete directories inside a junction target"
+        );
+
+        let rem_err = remove_dir_all_clearing_readonly(&saves_dir)
+            .expect_err("remove_dir_all_clearing_readonly must reject junction");
+        assert_eq!(rem_err.code, ErrorCode::SaveSnapshotInvalid);
+        assert!(nested_empty.exists(), "junction target must stay intact");
+
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn h6_restore_rejects_intermediate_junction_under_payload_and_live() {
+        let root = unique_temp_dir("h6_junction");
+        let live = root.join("live");
+        let snaps = root.join("snaps");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(live.join("Saves").join("Sub")).expect("mkdir live Sub");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        std::fs::write(outside.join("Career"), b"outside-secret").expect("write secret");
+        std::fs::write(live.join("Saves").join("Sub").join("Career"), b"snap-data")
+            .expect("write Career");
+
+        let created = create_save_snapshot_with(&live, &snaps, None, || Ok(false), false, None)
+            .expect("create");
+        let snap_id = created.snapshots[0].id.clone();
+
+        // Replace live/Saves/Sub with a junction to outside.
+        let live_sub = live.join("Saves").join("Sub");
+        std::fs::remove_dir_all(&live_sub).expect("remove real Sub");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&live_sub)
+            .arg(&outside)
+            .status()
+            .expect("mklink /J live");
+        assert!(status.success());
+
+        let live_err =
+            restore_save_snapshot_with(&live, &snaps, &snap_id, || Ok(false), false, None)
+                .expect_err("restore into junction under live_dir must fail");
+        assert_eq!(live_err.code, ErrorCode::SaveSnapshotInvalid);
+        assert_eq!(
+            std::fs::read(outside.join("Career")).expect("outside untouched"),
+            b"outside-secret"
+        );
+        std::fs::remove_dir(&live_sub).expect("unlink live junction");
+
+        // Now replace payload/Saves/Sub with a junction to outside.
+        let payload_sub = snaps
+            .join(&snap_id)
+            .join("payload")
+            .join("Saves")
+            .join("Sub");
+        std::fs::remove_dir_all(&payload_sub).expect("remove real payload Sub");
+        let status2 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&payload_sub)
+            .arg(&outside)
+            .status()
+            .expect("mklink /J payload");
+        assert!(status2.success());
+
+        let payload_err =
+            restore_save_snapshot_with(&live, &snaps, &snap_id, || Ok(false), false, None)
+                .expect_err("restore from junction under payload_root must fail");
+        assert_eq!(payload_err.code, ErrorCode::SaveSnapshotInvalid);
+
+        let _ = std::fs::remove_dir(&payload_sub);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

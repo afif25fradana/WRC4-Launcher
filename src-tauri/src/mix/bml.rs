@@ -2,6 +2,7 @@ use crate::error::{ErrorCode, LauncherError};
 
 pub const MAX_BML_DEPTH: usize = 64;
 pub const MAX_BML_NODES: usize = 200_000;
+const MAX_BML_DECODED_BYTES: usize = 16 * 1024 * 1024;
 const BML_HEADER_SIZE: usize = 12;
 const BML_NODE_HEADER_SIZE: usize = 36;
 const BML_ATTR_HEADER_SIZE: usize = 8;
@@ -85,13 +86,25 @@ fn read_u32_le(buf: &[u8], off: usize) -> Result<u32, LauncherError> {
     Ok(u32::from_le_bytes(bytes))
 }
 
-fn read_bml_str(buf: &[u8], off: usize) -> Result<(String, usize), LauncherError> {
+fn consume_budget(remaining: &mut usize, amount: usize) -> Result<(), LauncherError> {
+    *remaining = remaining
+        .checked_sub(amount)
+        .ok_or_else(|| bml_err("BML decoded byte budget exhausted"))?;
+    Ok(())
+}
+
+fn read_bml_str(
+    buf: &[u8],
+    off: usize,
+    remaining_bytes: &mut usize,
+) -> Result<(String, usize), LauncherError> {
     let slen = read_u32_le(buf, off)? as usize;
     if !slen.is_multiple_of(2) {
         return Err(bml_err(format!(
             "BML UTF-16LE string byte length {slen} is not even"
         )));
     }
+    consume_budget(remaining_bytes, slen)?;
     let str_start = off
         .checked_add(4)
         .ok_or_else(|| bml_err("BML string offset overflow"))?;
@@ -139,6 +152,7 @@ fn parse_bml_node(
     off: usize,
     depth: usize,
     seen_nodes: &mut usize,
+    remaining_bytes: &mut usize,
 ) -> Result<(BmlNode, usize), LauncherError> {
     if depth > MAX_BML_DEPTH {
         return Err(bml_err(format!(
@@ -157,6 +171,7 @@ fn parse_bml_node(
     {
         return Err(bml_err("BML node header extends past buffer"));
     }
+    consume_budget(remaining_bytes, BML_NODE_HEADER_SIZE)?;
 
     let unk0 = read_u32_le(buf, off)?;
     let name_off = read_u32_le(buf, off + 4)? as usize;
@@ -171,6 +186,21 @@ fn parse_bml_node(
     if node_size < BML_NODE_HEADER_SIZE {
         return Err(bml_err(format!("Invalid BML node_size {node_size}")));
     }
+    if name_off < BML_NODE_HEADER_SIZE {
+        return Err(bml_err(format!("Invalid BML name_off {name_off}")));
+    }
+    if val_off != 0 && val_off < BML_NODE_HEADER_SIZE {
+        return Err(bml_err(format!("Invalid BML val_off {val_off}")));
+    }
+    if val_off != 0 && val_off == name_off {
+        return Err(bml_err("BML val_off aliases name_off"));
+    }
+    if (attr_off != 0 || attr_cnt > 0) && attr_off < BML_NODE_HEADER_SIZE {
+        return Err(bml_err(format!("Invalid BML attr_off {attr_off}")));
+    }
+    if (child_off != 0 || child_cnt > 0) && child_off < BML_NODE_HEADER_SIZE {
+        return Err(bml_err(format!("Invalid BML child_off {child_off}")));
+    }
     let node_end = off
         .checked_add(node_size)
         .ok_or_else(|| bml_err("BML node_end overflow"))?;
@@ -178,9 +208,9 @@ fn parse_bml_node(
         .get(off..node_end)
         .ok_or_else(|| bml_err("BML node extends past parent bounds"))?;
 
-    let (name, _) = read_bml_str(node_slice, name_off)?;
+    let (name, _) = read_bml_str(node_slice, name_off, remaining_bytes)?;
     let val = if val_off != 0 {
-        Some(read_bml_str(node_slice, val_off)?.0)
+        Some(read_bml_str(node_slice, val_off, remaining_bytes)?.0)
     } else {
         None
     };
@@ -206,8 +236,8 @@ fn parse_bml_node(
             let attr_slice = node_slice
                 .get(aoff..attr_end)
                 .ok_or_else(|| bml_err("BML attribute extends past node bounds"))?;
-            let (key, next) = read_bml_str(attr_slice, BML_ATTR_HEADER_SIZE)?;
-            let (value, _) = read_bml_str(attr_slice, next)?;
+            let (key, next) = read_bml_str(attr_slice, BML_ATTR_HEADER_SIZE, remaining_bytes)?;
+            let (value, _) = read_bml_str(attr_slice, next, remaining_bytes)?;
             attrs.push(BmlAttr {
                 key,
                 value,
@@ -221,7 +251,8 @@ fn parse_bml_node(
     if child_cnt > 0 {
         let mut coff = child_off;
         for _ in 0..child_cnt {
-            let (child, csize) = parse_bml_node(node_slice, coff, depth + 1, seen_nodes)?;
+            let (child, csize) =
+                parse_bml_node(node_slice, coff, depth + 1, seen_nodes, remaining_bytes)?;
             children.push(child);
             coff = coff
                 .checked_add(csize)
@@ -255,7 +286,9 @@ pub fn parse_bml(buf: &[u8]) -> Result<BmlDocument, LauncherError> {
     }
 
     let mut seen_nodes = 0usize;
-    let (root, root_size) = parse_bml_node(buf, root_off, 0, &mut seen_nodes)?;
+    let mut remaining_bytes = buf.len().min(MAX_BML_DECODED_BYTES);
+    let (root, root_size) =
+        parse_bml_node(buf, root_off, 0, &mut seen_nodes, &mut remaining_bytes)?;
     if root_off + root_size != buf.len() {
         return Err(bml_err(format!(
             "BML root node ends at {} but buffer length is {}",
@@ -498,6 +531,58 @@ mod tests {
         assert_eq!(
             parse_bml(&deep_bytes).expect_err("excess depth").code,
             ErrorCode::MixPatchFailed
+        );
+    }
+
+    #[test]
+    fn bml_rejects_aliased_or_header_overlapping_offsets() {
+        let base_doc = BmlDocument {
+            version: 0,
+            root: BmlNode {
+                unk0: 0,
+                node_type: 1,
+                name: "Root".to_string(),
+                val: Some("Val".to_string()),
+                attrs: vec![],
+                children: vec![],
+            },
+        };
+        let valid = serialize_bml(&base_doc).expect("serialize");
+        let root = BML_HEADER_SIZE;
+
+        // 1. Aliased val_off == name_off
+        let mut aliased = valid.clone();
+        let name_off = u32::from_le_bytes(aliased[root + 4..root + 8].try_into().unwrap());
+        aliased[root + 16..root + 20].copy_from_slice(&name_off.to_le_bytes());
+        assert_eq!(
+            parse_bml(&aliased)
+                .expect_err("aliased val_off == name_off must fail")
+                .code,
+            ErrorCode::MixPatchFailed
+        );
+
+        // 2. Non-zero val_off < BML_NODE_HEADER_SIZE (36)
+        let mut low_val = valid.clone();
+        low_val[root + 16..root + 20].copy_from_slice(&4u32.to_le_bytes());
+        assert_eq!(
+            parse_bml(&low_val)
+                .expect_err("val_off < BML_NODE_HEADER_SIZE must fail")
+                .code,
+            ErrorCode::MixPatchFailed
+        );
+
+        // 3. child_cnt = 1 with child_off = 0 (must fail with offset error, not recurse)
+        let mut zero_child_off = valid.clone();
+        zero_child_off[8..12].copy_from_slice(&2u32.to_le_bytes());
+        zero_child_off[root + 28..root + 32].copy_from_slice(&1u32.to_le_bytes());
+        zero_child_off[root + 32..root + 36].copy_from_slice(&0u32.to_le_bytes());
+        let err =
+            parse_bml(&zero_child_off).expect_err("child_off = 0 with child_cnt = 1 must fail");
+        assert_eq!(err.code, ErrorCode::MixPatchFailed);
+        assert!(
+            !err.message.contains("depth"),
+            "must reject invalid child_off before recursing: {}",
+            err.message
         );
     }
 }

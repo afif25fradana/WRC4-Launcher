@@ -17,18 +17,39 @@ use windows::core::{PCWSTR, PWSTR};
 
 use crate::dto::{EnvironmentStatus, GameDirSource};
 use crate::error::{ErrorCode, LauncherError};
+pub use crate::vdf::{VdfValue, parse_vdf};
+use crate::vdf::{find_vdf_ci, find_vdf_str_ci, find_vdf_table_ci};
 use crate::win32_raii::{CoTaskMemPwstr, OwnedHandle, is_file_read_only};
 
 pub(crate) const WRC4_APP_ID: &str = "256330";
+const MAX_VDF_BYTES: u64 = 4 * 1024 * 1024;
 const STEAM_CLOUD_WARNING: &str =
     "Steam Cloud is enabled for WRC 4 and may overwrite Config.ini on launch.";
 const STEAM_CLOUD_PARSE_WARNING: &str = "Unable to verify Steam Cloud status for WRC 4 (malformed Steam VDF); check Steam Cloud settings before launching.";
 const STEAM_ID64_BASE: u64 = 76_561_197_960_265_728;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VdfValue {
-    Str(String),
-    Table(Vec<(String, VdfValue)>),
+fn read_vdf_bounded(path: &Path) -> Result<Option<String>, LauncherError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(LauncherError::new(
+                ErrorCode::ConfigParseFailed,
+                "Failed to inspect Steam VDF file",
+            )
+            .with_detail(format!("{}: {err}", path.display())));
+        }
+    }
+    crate::win32_raii::reject_reparse_point(path, ErrorCode::ConfigParseFailed)?;
+    let bytes =
+        crate::win32_raii::read_file_bounded(path, MAX_VDF_BYTES, ErrorCode::ConfigParseFailed)?;
+    String::from_utf8(bytes).map(Some).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::ConfigParseFailed,
+            "Steam VDF file is not valid UTF-8",
+        )
+        .with_detail(format!("{}: {err}", path.display()))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -125,207 +146,6 @@ pub fn normalize_steam_path(raw: &str) -> Result<PathBuf, LauncherError> {
     Ok(path)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum VdfToken {
-    OpenBrace,
-    CloseBrace,
-    Atom(String),
-}
-
-fn lex_vdf(input: &str) -> Result<Vec<VdfToken>, LauncherError> {
-    #[derive(Copy, Clone, PartialEq, Eq)]
-    enum State {
-        Normal,
-        LineComment,
-        Quoted { escape: bool },
-        Unquoted,
-    }
-
-    let mut tokens = Vec::new();
-    let mut state = State::Normal;
-    let mut buf = String::new();
-    let mut chars = input.chars().peekable();
-
-    while let Some(ch) = chars.next() {
-        match state {
-            State::Normal => match ch {
-                c if c.is_whitespace() => {}
-                '{' => tokens.push(VdfToken::OpenBrace),
-                '}' => tokens.push(VdfToken::CloseBrace),
-                '"' => {
-                    buf.clear();
-                    state = State::Quoted { escape: false };
-                }
-                '/' if chars.peek() == Some(&'/') => {
-                    let _ = chars.next();
-                    state = State::LineComment;
-                }
-                other => {
-                    buf.clear();
-                    buf.push(other);
-                    state = State::Unquoted;
-                }
-            },
-            State::LineComment => {
-                if ch == '\n' {
-                    state = State::Normal;
-                }
-            }
-            State::Quoted { escape } => {
-                if escape {
-                    match ch {
-                        'n' => buf.push('\n'),
-                        't' => buf.push('\t'),
-                        'r' => buf.push('\r'),
-                        '\\' => buf.push('\\'),
-                        '"' => buf.push('"'),
-                        other => buf.push(other),
-                    }
-                    state = State::Quoted { escape: false };
-                } else if ch == '\\' {
-                    state = State::Quoted { escape: true };
-                } else if ch == '"' {
-                    tokens.push(VdfToken::Atom(std::mem::take(&mut buf)));
-                    state = State::Normal;
-                } else {
-                    buf.push(ch);
-                }
-            }
-            State::Unquoted => match ch {
-                c if c.is_whitespace() => {
-                    tokens.push(VdfToken::Atom(std::mem::take(&mut buf)));
-                    state = State::Normal;
-                }
-                '{' => {
-                    tokens.push(VdfToken::Atom(std::mem::take(&mut buf)));
-                    tokens.push(VdfToken::OpenBrace);
-                    state = State::Normal;
-                }
-                '}' => {
-                    tokens.push(VdfToken::Atom(std::mem::take(&mut buf)));
-                    tokens.push(VdfToken::CloseBrace);
-                    state = State::Normal;
-                }
-                '"' => {
-                    tokens.push(VdfToken::Atom(std::mem::take(&mut buf)));
-                    buf.clear();
-                    state = State::Quoted { escape: false };
-                }
-                '/' if chars.peek() == Some(&'/') => {
-                    tokens.push(VdfToken::Atom(std::mem::take(&mut buf)));
-                    let _ = chars.next();
-                    state = State::LineComment;
-                }
-                other => buf.push(other),
-            },
-        }
-    }
-
-    match state {
-        State::Quoted { .. } => Err(LauncherError::new(
-            ErrorCode::ConfigParseFailed,
-            "Unterminated quoted string in VDF",
-        )),
-        State::Unquoted => {
-            if !buf.is_empty() {
-                tokens.push(VdfToken::Atom(buf));
-            }
-            Ok(tokens)
-        }
-        State::Normal | State::LineComment => Ok(tokens),
-    }
-}
-
-pub fn parse_vdf(input: &str) -> Result<Vec<(String, VdfValue)>, LauncherError> {
-    let input = input.strip_prefix('\u{FEFF}').unwrap_or(input);
-    type VdfFrame = (Option<String>, Vec<(String, VdfValue)>);
-    let tokens = lex_vdf(input)?;
-    let mut stack: Vec<VdfFrame> = vec![(None, Vec::new())];
-    let mut pending_key: Option<String> = None;
-
-    for token in tokens {
-        match token {
-            VdfToken::Atom(atom) => {
-                if let Some(key) = pending_key.take() {
-                    if let Some((_, entries)) = stack.last_mut() {
-                        entries.push((key, VdfValue::Str(atom)));
-                    }
-                } else {
-                    pending_key = Some(atom);
-                }
-            }
-            VdfToken::OpenBrace => {
-                let Some(key) = pending_key.take() else {
-                    return Err(LauncherError::new(
-                        ErrorCode::ConfigParseFailed,
-                        "Unexpected '{' without key in VDF",
-                    ));
-                };
-                stack.push((Some(key), Vec::new()));
-            }
-            VdfToken::CloseBrace => {
-                if pending_key.is_some() {
-                    return Err(LauncherError::new(
-                        ErrorCode::ConfigParseFailed,
-                        "Key without value before '}' in VDF",
-                    ));
-                }
-                if stack.len() <= 1 {
-                    return Err(LauncherError::new(
-                        ErrorCode::ConfigParseFailed,
-                        "Unmatched '}' in VDF",
-                    ));
-                }
-                if let Some((Some(key), entries)) = stack.pop()
-                    && let Some((_, parent)) = stack.last_mut()
-                {
-                    parent.push((key, VdfValue::Table(entries)));
-                }
-            }
-        }
-    }
-
-    if pending_key.is_some() {
-        return Err(LauncherError::new(
-            ErrorCode::ConfigParseFailed,
-            "Dangling key at end of VDF",
-        ));
-    }
-
-    if stack.len() != 1 {
-        return Err(LauncherError::new(
-            ErrorCode::ConfigParseFailed,
-            "Unclosed '{' in VDF",
-        ));
-    }
-
-    Ok(stack.pop().map(|(_, entries)| entries).unwrap_or_default())
-}
-
-fn find_vdf_ci<'a>(entries: &'a [(String, VdfValue)], key: &str) -> Option<&'a VdfValue> {
-    entries
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-        .map(|(_, v)| v)
-}
-
-fn find_vdf_table_ci<'a>(
-    entries: &'a [(String, VdfValue)],
-    key: &str,
-) -> Option<&'a [(String, VdfValue)]> {
-    match find_vdf_ci(entries, key) {
-        Some(VdfValue::Table(t)) => Some(t.as_slice()),
-        _ => None,
-    }
-}
-
-fn find_vdf_str_ci<'a>(entries: &'a [(String, VdfValue)], key: &str) -> Option<&'a str> {
-    match find_vdf_ci(entries, key) {
-        Some(VdfValue::Str(s)) => Some(s.as_str()),
-        _ => None,
-    }
-}
-
 pub fn validate_game_dir(candidate: &Path) -> Result<PathBuf, LauncherError> {
     let raw = candidate.to_string_lossy();
     let resolved = crate::validate_absolute_local_dir(&raw)?;
@@ -347,34 +167,46 @@ fn collect_steam_library_roots(steam_root: &Path) -> Vec<PathBuf> {
     let mut fallback = Vec::new();
 
     let vdf_path = steam_root.join("steamapps").join("libraryfolders.vdf");
-    if let Ok(raw) = std::fs::read_to_string(&vdf_path)
-        && let Ok(parsed) = parse_vdf(&raw)
-        && let Some(root_table) = find_vdf_table_ci(&parsed, "libraryfolders")
-    {
-        for (key, value) in root_table {
-            if !key.chars().all(|c| c.is_ascii_digit()) {
-                continue;
-            }
-            match value {
-                VdfValue::Str(raw_path) => {
-                    if let Ok(path) = normalize_steam_path(raw_path) {
-                        fallback.push(path);
-                    }
-                }
-                VdfValue::Table(lib_table) => {
-                    if let Some(raw_path) = find_vdf_str_ci(lib_table, "path")
-                        && let Ok(path) = normalize_steam_path(raw_path)
-                    {
-                        let has_app = find_vdf_table_ci(lib_table, "apps")
-                            .is_some_and(|apps| find_vdf_ci(apps, WRC4_APP_ID).is_some());
-                        if has_app {
-                            prioritized.push(path);
-                        } else {
-                            fallback.push(path);
+    match read_vdf_bounded(&vdf_path) {
+        Ok(Some(raw)) => match parse_vdf(&raw) {
+            Ok(parsed) => {
+                if let Some(root_table) = find_vdf_table_ci(&parsed, "libraryfolders") {
+                    for (key, value) in root_table {
+                        if !key.chars().all(|c| c.is_ascii_digit()) {
+                            continue;
+                        }
+                        match value {
+                            VdfValue::Str(raw_path) => {
+                                if let Ok(path) = normalize_steam_path(raw_path) {
+                                    fallback.push(path);
+                                }
+                            }
+                            VdfValue::Table(lib_table) => {
+                                if let Some(raw_path) = find_vdf_str_ci(lib_table, "path")
+                                    && let Ok(path) = normalize_steam_path(raw_path)
+                                {
+                                    let has_app =
+                                        find_vdf_table_ci(lib_table, "apps").is_some_and(|apps| {
+                                            find_vdf_ci(apps, WRC4_APP_ID).is_some()
+                                        });
+                                    if has_app {
+                                        prioritized.push(path);
+                                    } else {
+                                        fallback.push(path);
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
+            Err(err) => {
+                eprintln!("Warning: failed to parse {}: {err}", vdf_path.display());
+            }
+        },
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("Warning: failed to read {}: {err}", vdf_path.display());
         }
     }
 
@@ -389,14 +221,26 @@ pub fn resolve_game_dir_from_steam_root(steam_root: &Path) -> Option<PathBuf> {
     for lib_root in collect_steam_library_roots(steam_root) {
         let steamapps = lib_root.join("steamapps");
         let acf_path = steamapps.join(format!("appmanifest_{WRC4_APP_ID}.acf"));
-        if let Ok(acf_raw) = std::fs::read_to_string(&acf_path)
-            && let Ok(acf_parsed) = parse_vdf(&acf_raw)
-            && let Some(app_state) = find_vdf_table_ci(&acf_parsed, "AppState")
-            && let Some(install_dir) = find_vdf_str_ci(app_state, "installdir")
-            && let Some(rel_install_dir) = crate::validate_relative_path(install_dir).ok()
-            && let Ok(valid) = validate_game_dir(&steamapps.join("common").join(rel_install_dir))
-        {
-            return Some(valid);
+        match read_vdf_bounded(&acf_path) {
+            Ok(Some(acf_raw)) => match parse_vdf(&acf_raw) {
+                Ok(acf_parsed) => {
+                    if let Some(app_state) = find_vdf_table_ci(&acf_parsed, "AppState")
+                        && let Some(install_dir) = find_vdf_str_ci(app_state, "installdir")
+                        && let Ok(rel_install_dir) = crate::validate_relative_path(install_dir)
+                        && let Ok(valid) =
+                            validate_game_dir(&steamapps.join("common").join(rel_install_dir))
+                    {
+                        return Some(valid);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("Warning: failed to parse {}: {err}", acf_path.display());
+                }
+            },
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("Warning: failed to read {}: {err}", acf_path.display());
+            }
         }
 
         if let Ok(valid) = validate_game_dir(&steamapps.join("common").join("WRC 4")) {
@@ -408,10 +252,8 @@ pub fn resolve_game_dir_from_steam_root(steam_root: &Path) -> Option<PathBuf> {
 
 fn is_cloud_disabled_in_localconfig(user_dir: &Path) -> Result<bool, LauncherError> {
     let localconfig_path = user_dir.join("config").join("localconfig.vdf");
-    let raw = match std::fs::read_to_string(localconfig_path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Ok(false),
+    let Some(raw) = read_vdf_bounded(&localconfig_path)? else {
+        return Ok(false);
     };
     let parsed = parse_vdf(&raw)?;
     let Some(store) = find_vdf_table_ci(&parsed, "UserLocalConfigStore") else {
@@ -441,10 +283,8 @@ fn check_user_dir_steam_cloud(user_dir: &Path) -> Result<bool, LauncherError> {
         return Ok(false);
     }
     let remotecache_path = user_dir.join(WRC4_APP_ID).join("remotecache.vdf");
-    let raw = match std::fs::read_to_string(remotecache_path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Ok(false),
+    let Some(raw) = read_vdf_bounded(&remotecache_path)? else {
+        return Ok(false);
     };
     let parsed = parse_vdf(&raw)?;
     let Some(app_table) = find_vdf_table_ci(&parsed, WRC4_APP_ID) else {
@@ -464,10 +304,8 @@ fn check_user_dir_steam_cloud(user_dir: &Path) -> Result<bool, LauncherError> {
 
 fn resolve_most_recent_login_user_id(steam_root: &Path) -> Result<Option<u32>, LauncherError> {
     let loginusers_path = steam_root.join("config").join("loginusers.vdf");
-    let raw = match std::fs::read_to_string(loginusers_path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Ok(None),
+    let Some(raw) = read_vdf_bounded(&loginusers_path)? else {
+        return Ok(None);
     };
     let parsed = parse_vdf(&raw)?;
     let Some(users) = find_vdf_table_ci(&parsed, "users") else {
@@ -545,22 +383,27 @@ fn user_dir_has_pending_syncstate(user_dir: &Path) -> Result<bool, LauncherError
         return Ok(false);
     }
     let remotecache_path = user_dir.join(WRC4_APP_ID).join("remotecache.vdf");
-    let raw = match std::fs::read_to_string(remotecache_path) {
-        Ok(raw) => raw,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(_) => return Ok(false),
+    let Some(raw) = read_vdf_bounded(&remotecache_path)? else {
+        return Ok(false);
     };
     let parsed = parse_vdf(&raw)?;
     let Some(app_table) = find_vdf_table_ci(&parsed, WRC4_APP_ID) else {
         return Ok(false);
     };
-    Ok(app_table.iter().any(|(_, val)| {
+    let has_pending = app_table.iter().any(|(_, val)| {
         if let VdfValue::Table(fields) = val {
             matches!(find_vdf_str_ci(fields, "syncstate"), Some(state) if state != "1")
         } else {
             false
         }
-    }))
+    });
+    if !has_pending {
+        return Ok(false);
+    }
+    if is_cloud_disabled_in_localconfig(user_dir)? {
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 pub(crate) fn steam_cloud_snapshot_status(
@@ -570,34 +413,69 @@ pub(crate) fn steam_cloud_snapshot_status(
     let Some(root) = steam_root else {
         return (false, None);
     };
-    let active = detect_steam_cloud_in_userdata_checked(root, active_user).unwrap_or(false);
+    let active = match detect_steam_cloud_in_userdata_checked(root, active_user) {
+        Ok(v) => v,
+        Err(err) => {
+            eprintln!("Warning: failed to verify Steam Cloud status: {err}");
+            return (false, Some(STEAM_CLOUD_PARSE_WARNING.to_string()));
+        }
+    };
     let userdata_dir = root.join("userdata");
-    let has_pending = if let Some(uid) = active_user.filter(|&u| u > 0) {
-        user_dir_has_pending_syncstate(&userdata_dir.join(uid.to_string())).unwrap_or(false)
-    } else if let Ok(Some(recent_uid)) = resolve_most_recent_login_user_id(root) {
-        user_dir_has_pending_syncstate(&userdata_dir.join(recent_uid.to_string())).unwrap_or(false)
+    let pending_result = if let Some(uid) = active_user.filter(|&u| u > 0) {
+        user_dir_has_pending_syncstate(&userdata_dir.join(uid.to_string()))
     } else {
-        std::fs::read_dir(userdata_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .any(|entry| {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                !name.is_empty()
-                    && name.chars().all(|c| c.is_ascii_digit())
-                    && user_dir_has_pending_syncstate(&entry.path()).unwrap_or(false)
-            })
+        match resolve_most_recent_login_user_id(root) {
+            Ok(Some(recent_uid)) => {
+                user_dir_has_pending_syncstate(&userdata_dir.join(recent_uid.to_string()))
+            }
+            Ok(None) => match std::fs::read_dir(&userdata_dir) {
+                Ok(entries) => {
+                    let mut found = Ok(false);
+                    for entry in entries.flatten() {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if name.is_empty() || !name.chars().all(|c| c.is_ascii_digit()) {
+                            continue;
+                        }
+                        match user_dir_has_pending_syncstate(&entry.path()) {
+                            Ok(true) => {
+                                found = Ok(true);
+                                break;
+                            }
+                            Ok(false) => {}
+                            Err(err) => {
+                                found = Err(err);
+                                break;
+                            }
+                        }
+                    }
+                    found
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(LauncherError::new(
+                    ErrorCode::ConfigParseFailed,
+                    "Failed to enumerate Steam userdata directory",
+                )
+                .with_detail(err.to_string())),
+            },
+            Err(err) => Err(err),
+        }
     };
 
-    if has_pending {
-        return (
-            true,
-            Some(format!(
-                "{STEAM_CLOUD_WARNING} Pending unsynced remotecache.vdf entries detected (syncstate != 1)."
-            )),
-        );
+    match pending_result {
+        Ok(true) => {
+            return (
+                true,
+                Some(format!(
+                    "{STEAM_CLOUD_WARNING} Pending unsynced remotecache.vdf entries detected (syncstate != 1)."
+                )),
+            );
+        }
+        Ok(false) => {}
+        Err(err) => {
+            eprintln!("Warning: failed to inspect Steam Cloud remotecache syncstate: {err}");
+            return (active, Some(STEAM_CLOUD_PARSE_WARNING.to_string()));
+        }
     }
 
     match steam_cloud_warning_for_root(Some(root), active_user) {
@@ -1470,6 +1348,33 @@ mod tests {
         let msg = warning.expect("pending syncstate must warn");
         assert!(msg.contains("syncstate != 1"), "got: {msg}");
 
+        // localconfig.vdf disabling cloud must suppress pending syncstate warning.
+        let cfg_dir = steam_root.join("userdata").join("111").join("config");
+        std::fs::create_dir_all(&cfg_dir).expect("mkdir config");
+        std::fs::write(
+            cfg_dir.join("localconfig.vdf"),
+            "\"UserLocalConfigStore\" { \"Software\" { \"Valve\" { \"Steam\" { \"apps\" { \"256330\" { \"cloud\" \"0\" } } } } } }",
+        )
+        .expect("write localconfig");
+        let (active_disabled, warning_disabled) =
+            steam_cloud_snapshot_status(Some(&steam_root), Some(111));
+        assert!(!active_disabled);
+        assert_eq!(warning_disabled, None);
+
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_vdf_rejects_depth_65() {
+        let depth = 65;
+        let mut raw = String::new();
+        for _ in 0..depth {
+            raw.push_str("\"a\" { ");
+        }
+        for _ in 0..depth {
+            raw.push_str("} ");
+        }
+        let err = parse_vdf(&raw).expect_err("depth 65 must be rejected");
+        assert_eq!(err.code, ErrorCode::ConfigParseFailed);
     }
 }

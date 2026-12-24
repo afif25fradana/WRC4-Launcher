@@ -1,24 +1,26 @@
 use core::ffi::c_void;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0000_0800;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
+// Windows SDK 10.0.26100.0 `um/verrsrc.h` terminal failure flags (avoids buffer-growth retry loops).
+const VFF_FILEINUSE: u32 = 0x0002;
+const VIF_CANNOTREADSRC: u32 = 0x0001_0000;
 
 unsafe extern "system" {
-    fn GetCurrentThreadId() -> u32;
     fn GetSystemDirectoryW(lp_buffer: *mut u16, u_size: u32) -> u32;
     fn LoadLibraryExW(
         lp_lib_file_name: *const u16,
         h_file: *mut c_void,
         dw_flags: u32,
     ) -> *mut c_void;
+    fn FreeLibrary(h_lib_module: *mut c_void) -> i32;
     fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
     fn SetLastError(dw_err_code: u32);
     fn OutputDebugStringW(lp_output_string: *const u16);
 }
 
-static INIT_STATE: AtomicUsize = AtomicUsize::new(0);
-static INIT_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static REAL_VERSION_DLL: AtomicUsize = AtomicUsize::new(0);
 static RESOLVED: [AtomicUsize; 15] = [const { AtomicUsize::new(0) }; 15];
 
 const EXPORT_NAMES: [&[u8]; 15] = [
@@ -95,89 +97,96 @@ const FALLBACK_MSG: [u16; 52] = [
     0,
 ];
 
-fn init_real_version_dll() {
-    // SAFETY: GetCurrentThreadId has no preconditions and returns the calling thread ID.
-    let tid = unsafe { GetCurrentThreadId() };
-    if INIT_STATE
-        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        if tid != 0 && INIT_THREAD_ID.load(Ordering::Acquire) == tid {
-            // Avoid loader-lock deadlock if LoadLibraryExW re-enters a forwarded export on this thread.
-            return;
-        }
-        while INIT_STATE.load(Ordering::Acquire) != 2 {
-            core::hint::spin_loop();
-        }
-        return;
+fn load_real_version_dll() -> *mut c_void {
+    let cached = REAL_VERSION_DLL.load(Ordering::Acquire);
+    if cached != 0 {
+        return cached as *mut c_void;
     }
-
-    INIT_THREAD_ID.store(tid, Ordering::Release);
 
     let mut path_buf = [0u16; 276];
     // SAFETY: `path_buf` has capacity 276 and we pass 260, leaving room for `\version.dll\0`.
     let sys_len = unsafe { GetSystemDirectoryW(path_buf.as_mut_ptr(), 260) } as usize;
-    if sys_len > 0 && sys_len < 260 {
-        let suffix: [u16; 13] = [
-            b'\\' as u16,
-            b'v' as u16,
-            b'e' as u16,
-            b'r' as u16,
-            b's' as u16,
-            b'i' as u16,
-            b'o' as u16,
-            b'n' as u16,
-            b'.' as u16,
-            b'd' as u16,
-            b'l' as u16,
-            b'l' as u16,
-            0,
-        ];
-        let start = if path_buf[sys_len - 1] == b'\\' as u16 {
-            sys_len - 1
-        } else {
-            sys_len
-        };
-        path_buf[start..start + suffix.len()].copy_from_slice(&suffix);
-
-        // SAFETY: `path_buf` is null-terminated UTF-16 pointing to System32\version.dll.
-        let hmod = unsafe {
-            LoadLibraryExW(
-                path_buf.as_ptr(),
-                core::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if !hmod.is_null() {
-            for (i, name) in EXPORT_NAMES.iter().enumerate() {
-                // SAFETY: `hmod` is a valid loaded module and `name` is null-terminated ASCII.
-                let proc = unsafe { GetProcAddress(hmod, name.as_ptr()) };
-                RESOLVED[i].store(proc as usize, Ordering::Relaxed);
-            }
-        }
+    if sys_len == 0 || sys_len >= 260 {
+        return core::ptr::null_mut();
     }
 
-    INIT_THREAD_ID.store(0, Ordering::Release);
-    INIT_STATE.store(2, Ordering::Release);
+    let suffix: [u16; 13] = [
+        b'\\' as u16,
+        b'v' as u16,
+        b'e' as u16,
+        b'r' as u16,
+        b's' as u16,
+        b'i' as u16,
+        b'o' as u16,
+        b'n' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+    let start = if path_buf[sys_len - 1] == b'\\' as u16 {
+        sys_len - 1
+    } else {
+        sys_len
+    };
+    path_buf[start..start + suffix.len()].copy_from_slice(&suffix);
+
+    // SAFETY: `path_buf` is null-terminated UTF-16 pointing to System32\version.dll.
+    let hmod = unsafe {
+        LoadLibraryExW(
+            path_buf.as_ptr(),
+            core::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if hmod.is_null() {
+        return core::ptr::null_mut();
+    }
+
+    match REAL_VERSION_DLL.compare_exchange(0, hmod as usize, Ordering::AcqRel, Ordering::Acquire) {
+        Ok(_) => hmod,
+        Err(winner) => {
+            // SAFETY: Another thread stored the canonical handle first; drop this duplicate ref.
+            unsafe {
+                FreeLibrary(hmod);
+            }
+            winner as *mut c_void
+        }
+    }
 }
 
 extern "fastcall" fn resolve_export(idx: usize) -> usize {
     if idx >= RESOLVED.len() {
         return 0;
     }
-    if INIT_STATE.load(Ordering::Acquire) != 2 {
-        init_real_version_dll();
+    let cached = RESOLVED[idx].load(Ordering::Acquire);
+    if cached != 0 {
+        return cached;
     }
-    RESOLVED[idx].load(Ordering::Relaxed)
+    let hmod = load_real_version_dll();
+    if hmod.is_null() {
+        return 0;
+    }
+    // SAFETY: `hmod` is a valid loaded module and `EXPORT_NAMES[idx]` is null-terminated ASCII.
+    let proc = unsafe { GetProcAddress(hmod, EXPORT_NAMES[idx].as_ptr()) } as usize;
+    if proc != 0 {
+        RESOLVED[idx].store(proc, Ordering::Release);
+    }
+    proc
 }
 
-fn fallback_common() -> u32 {
+fn fallback_common_with(ret: u32) -> u32 {
     // SAFETY: SetLastError and OutputDebugStringW with a static null-terminated UTF-16 slice are safe.
     unsafe {
         SetLastError(ERROR_PROC_NOT_FOUND);
         OutputDebugStringW(FALLBACK_MSG.as_ptr());
     }
-    0
+    ret
+}
+
+fn fallback_common() -> u32 {
+    fallback_common_with(0)
 }
 
 unsafe extern "stdcall" fn fallback_8(_a: usize, _b: usize) -> u32 {
@@ -202,7 +211,7 @@ unsafe extern "stdcall" fn fallback_20(
     fallback_common()
 }
 
-unsafe extern "stdcall" fn fallback_32(
+unsafe extern "stdcall" fn fallback_32_vff(
     _a: usize,
     _b: usize,
     _c: usize,
@@ -212,7 +221,20 @@ unsafe extern "stdcall" fn fallback_32(
     _g: usize,
     _h: usize,
 ) -> u32 {
-    fallback_common()
+    fallback_common_with(VFF_FILEINUSE)
+}
+
+unsafe extern "stdcall" fn fallback_32_vif(
+    _a: usize,
+    _b: usize,
+    _c: usize,
+    _d: usize,
+    _e: usize,
+    _f: usize,
+    _g: usize,
+    _h: usize,
+) -> u32 {
+    fallback_common_with(VIF_CANNOTREADSRC)
 }
 
 macro_rules! proxy_thunk {
@@ -222,7 +244,7 @@ macro_rules! proxy_thunk {
         /// # Safety
         ///
         /// Must only be invoked via the Win32 `version.dll` ABI matching the forwarded export.
-        pub unsafe extern "C" fn $name() {
+        pub unsafe extern "system" fn $name() {
             core::arch::naked_asm!(
                 "mov ecx, {idx}",
                 "call {resolve}",
@@ -246,10 +268,10 @@ proxy_thunk!(proxy_GetFileVersionInfoSizeExA, 5, fallback_12);
 proxy_thunk!(proxy_GetFileVersionInfoSizeExW, 6, fallback_12);
 proxy_thunk!(proxy_GetFileVersionInfoSizeW, 7, fallback_8);
 proxy_thunk!(proxy_GetFileVersionInfoW, 8, fallback_16);
-proxy_thunk!(proxy_VerFindFileA, 9, fallback_32);
-proxy_thunk!(proxy_VerFindFileW, 10, fallback_32);
-proxy_thunk!(proxy_VerInstallFileA, 11, fallback_32);
-proxy_thunk!(proxy_VerInstallFileW, 12, fallback_32);
+proxy_thunk!(proxy_VerFindFileA, 9, fallback_32_vff);
+proxy_thunk!(proxy_VerFindFileW, 10, fallback_32_vff);
+proxy_thunk!(proxy_VerInstallFileA, 11, fallback_32_vif);
+proxy_thunk!(proxy_VerInstallFileW, 12, fallback_32_vif);
 proxy_thunk!(proxy_VerQueryValueA, 13, fallback_16);
 proxy_thunk!(proxy_VerQueryValueW, 14, fallback_16);
 
@@ -257,18 +279,31 @@ proxy_thunk!(proxy_VerQueryValueW, 14, fallback_16);
 mod tests {
     use super::*;
 
+    unsafe extern "system" {
+        fn GetLastError() -> u32;
+    }
+
     #[test]
-    fn reentrant_init_on_same_thread_returns_without_deadlock() {
-        // SAFETY: `GetCurrentThreadId` has no preconditions and always returns the calling thread's ID.
-        let tid = unsafe { GetCurrentThreadId() };
-        assert_ne!(tid, 0);
-        INIT_THREAD_ID.store(tid, Ordering::Release);
-        INIT_STATE.store(1, Ordering::Release);
+    fn resolve_export_out_of_range_returns_zero() {
+        assert_eq!(resolve_export(EXPORT_NAMES.len()), 0);
+    }
 
-        let resolved = resolve_export(0);
-        assert_eq!(resolved, 0);
+    #[test]
+    fn fallback_32_vff_and_vif_return_winver_error_masks_and_set_last_error() {
+        // SAFETY: Both fallback functions ignore all arguments and set last error to ERROR_PROC_NOT_FOUND.
+        let vff = unsafe { fallback_32_vff(0, 0, 0, 0, 0, 0, 0, 0) };
+        // SAFETY: Reads the calling thread's Win32 last-error code set immediately above.
+        let vff_err = unsafe { GetLastError() };
+        assert_eq!(vff, VFF_FILEINUSE);
+        assert_ne!(vff, 0);
+        assert_eq!(vff_err, ERROR_PROC_NOT_FOUND);
 
-        INIT_THREAD_ID.store(0, Ordering::Release);
-        INIT_STATE.store(0, Ordering::Release);
+        // SAFETY: Both fallback functions ignore all arguments and set last error to ERROR_PROC_NOT_FOUND.
+        let vif = unsafe { fallback_32_vif(0, 0, 0, 0, 0, 0, 0, 0) };
+        // SAFETY: Reads the calling thread's Win32 last-error code set immediately above.
+        let vif_err = unsafe { GetLastError() };
+        assert_eq!(vif, VIF_CANNOTREADSRC);
+        assert_ne!(vif, 0);
+        assert_eq!(vif_err, ERROR_PROC_NOT_FOUND);
     }
 }

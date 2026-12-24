@@ -2,17 +2,17 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_READONLY;
 
 use crate::dto::{ConfigSaveResult, Wrc4Config};
 use crate::error::{ErrorCode, LauncherError};
 use crate::win32_raii::{
-    FileReadOnlyGuard, TempFileGuard, get_file_attributes, replace_file_atomic, set_file_attributes,
+    FileReadOnlyGuard, TempFileGuard, get_file_attributes, next_temp_path, read_file_bounded,
+    reject_reparse_point, replace_file_atomic, set_file_attributes,
 };
 
-static INI_TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+const MAX_CONFIG_INI_BYTES: u64 = 1_048_576;
 
 const READ_ONLY_WARNING: &str =
     "CANNOTSAVECONFIG: Config.ini is marked Read-Only; in-game settings changes will not persist.";
@@ -340,8 +340,9 @@ pub fn serialize_config_ini(
 }
 
 pub fn read_config_ini_at(config_path: &Path) -> Result<Wrc4Config, LauncherError> {
-    let raw = match std::fs::read(config_path) {
-        Ok(bytes) => bytes,
+    reject_reparse_point(config_path, ErrorCode::ConfigParseFailed)?;
+    match std::fs::symlink_metadata(config_path) {
+        Ok(_) => {}
         Err(err) if err.kind() == ErrorKind::NotFound => {
             return Err(
                 LauncherError::new(ErrorCode::ConfigNotFound, "Config.ini does not exist")
@@ -351,11 +352,16 @@ pub fn read_config_ini_at(config_path: &Path) -> Result<Wrc4Config, LauncherErro
         Err(err) => {
             return Err(LauncherError::new(
                 ErrorCode::ConfigParseFailed,
-                "Failed to read Config.ini",
+                "Failed to inspect Config.ini",
             )
             .with_detail(err.to_string()));
         }
-    };
+    }
+    let raw = read_file_bounded(
+        config_path,
+        MAX_CONFIG_INI_BYTES,
+        ErrorCode::ConfigParseFailed,
+    )?;
 
     parse_config_ini(&raw).map(|(_, cfg)| cfg)
 }
@@ -364,21 +370,6 @@ fn backup_path_for(config_path: &Path) -> PathBuf {
     let mut os = OsString::from(config_path.as_os_str());
     os.push(".bak");
     PathBuf::from(os)
-}
-
-fn next_temp_path(target: &Path) -> Result<PathBuf, LauncherError> {
-    let parent = target.parent().ok_or_else(|| {
-        LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "Target path has no parent directory",
-        )
-    })?;
-    let name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Config.ini");
-    let seq = INI_TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    Ok(parent.join(format!("{name}.tmp.{}.{seq}", std::process::id())))
 }
 
 fn write_temp_synced(tmp_path: &Path, bytes: &[u8]) -> Result<TempFileGuard, LauncherError> {
@@ -417,6 +408,12 @@ pub fn create_or_refresh_baseline_backup_at(
     legacy_backup_path: Option<&Path>,
     overwrite: bool,
 ) -> Result<bool, LauncherError> {
+    reject_reparse_point(config_path, ErrorCode::ConfigWriteFailed)?;
+    reject_reparse_point(backup_path, ErrorCode::ConfigWriteFailed)?;
+    if let Some(legacy_path) = legacy_backup_path {
+        reject_reparse_point(legacy_path, ErrorCode::ConfigWriteFailed)?;
+    }
+
     if backup_path.is_file() && !overwrite {
         return Ok(false);
     }
@@ -439,13 +436,11 @@ pub fn create_or_refresh_baseline_backup_at(
         && !backup_path.is_file()
         && let Some(legacy_path) = legacy_backup_path.filter(|p| p.is_file())
     {
-        let legacy_bytes = std::fs::read(legacy_path).map_err(|err| {
-            LauncherError::new(
-                ErrorCode::ConfigWriteFailed,
-                "Failed to read legacy Config.ini.bak",
-            )
-            .with_detail(err.to_string())
-        })?;
+        let legacy_bytes = read_file_bounded(
+            legacy_path,
+            MAX_CONFIG_INI_BYTES,
+            ErrorCode::ConfigWriteFailed,
+        )?;
         crate::win32_raii::write_bytes_atomic(
             backup_path,
             &legacy_bytes,
@@ -454,8 +449,8 @@ pub fn create_or_refresh_baseline_backup_at(
         return Ok(true);
     }
 
-    let pre_edit_bytes = match std::fs::read(config_path) {
-        Ok(bytes) => bytes,
+    match std::fs::symlink_metadata(config_path) {
+        Ok(_) => {}
         Err(err) if err.kind() == ErrorKind::NotFound => {
             return Err(LauncherError::new(
                 ErrorCode::ConfigNotFound,
@@ -465,13 +460,18 @@ pub fn create_or_refresh_baseline_backup_at(
         Err(err) => {
             return Err(LauncherError::new(
                 ErrorCode::ConfigWriteFailed,
-                "Failed to read Config.ini for backup",
+                "Failed to inspect Config.ini for backup",
             )
             .with_detail(err.to_string()));
         }
-    };
+    }
+    let pre_edit_bytes = read_file_bounded(
+        config_path,
+        MAX_CONFIG_INI_BYTES,
+        ErrorCode::ConfigWriteFailed,
+    )?;
 
-    let tmp_path = next_temp_path(backup_path)?;
+    let tmp_path = next_temp_path(backup_path, ErrorCode::ConfigWriteFailed)?;
     let mut tmp_guard = write_temp_synced(&tmp_path, &pre_edit_bytes)?;
 
     if backup_path.is_file() {
@@ -517,7 +517,7 @@ pub fn write_config_ini_at_with_backup(
     is_read_only: bool,
     steam_cloud_warning: Option<String>,
 ) -> Result<ConfigSaveResult, LauncherError> {
-    write_config_ini_with_replacer_and_backup(
+    write_config_ini_with_ops_and_backup(
         config_path,
         backup_path,
         legacy_backup_path,
@@ -525,6 +525,7 @@ pub fn write_config_ini_at_with_backup(
         is_read_only,
         steam_cloud_warning,
         replace_file_atomic,
+        set_file_attributes,
     )
 }
 
@@ -540,7 +541,7 @@ where
     F: FnOnce(&Path, &Path) -> Result<(), LauncherError>,
 {
     let bak_path = backup_path_for(config_path);
-    write_config_ini_with_replacer_and_backup(
+    write_config_ini_with_ops_and_backup(
         config_path,
         &bak_path,
         None,
@@ -548,10 +549,12 @@ where
         is_read_only,
         steam_cloud_warning,
         replace_fn,
+        set_file_attributes,
     )
 }
 
-fn write_config_ini_with_replacer_and_backup<F>(
+#[allow(clippy::too_many_arguments)]
+fn write_config_ini_with_ops_and_backup<F, S>(
     config_path: &Path,
     backup_path: &Path,
     legacy_backup_path: Option<&Path>,
@@ -559,11 +562,15 @@ fn write_config_ini_with_replacer_and_backup<F>(
     is_read_only: bool,
     steam_cloud_warning: Option<String>,
     replace_fn: F,
+    set_attrs_fn: S,
 ) -> Result<ConfigSaveResult, LauncherError>
 where
     F: FnOnce(&Path, &Path) -> Result<(), LauncherError>,
+    S: FnOnce(&Path, u32) -> Result<(), LauncherError>,
 {
     validate_config_for_write(config)?;
+    reject_reparse_point(config_path, ErrorCode::ConfigWriteFailed)?;
+    reject_reparse_point(backup_path, ErrorCode::ConfigWriteFailed)?;
 
     let parent = config_path.parent().ok_or_else(|| {
         LauncherError::new(
@@ -579,15 +586,22 @@ where
         .with_detail(err.to_string())
     })?;
 
-    let (parsed, existed) = match std::fs::read(config_path) {
-        Ok(raw_bytes) => (parse_config_ini(&raw_bytes)?.0, true),
+    let (parsed, existed) = match std::fs::symlink_metadata(config_path) {
+        Ok(_) => {
+            let raw_bytes = read_file_bounded(
+                config_path,
+                MAX_CONFIG_INI_BYTES,
+                ErrorCode::ConfigWriteFailed,
+            )?;
+            (parse_config_ini(&raw_bytes)?.0, true)
+        }
         Err(err) if err.kind() == ErrorKind::NotFound => {
             (ParsedConfigIni::default_template(), false)
         }
         Err(err) => {
             return Err(LauncherError::new(
                 ErrorCode::ConfigWriteFailed,
-                "Failed to read existing Config.ini",
+                "Failed to inspect existing Config.ini",
             )
             .with_detail(err.to_string()));
         }
@@ -600,16 +614,18 @@ where
         false
     };
 
-    let tmp_path = next_temp_path(config_path)?;
+    let tmp_path = next_temp_path(config_path, ErrorCode::ConfigWriteFailed)?;
     let mut tmp_guard = write_temp_synced(&tmp_path, &out_bytes)?;
 
+    let mut ro_guard = if existed {
+        FileReadOnlyGuard::clear_if_readonly(config_path)?
+    } else {
+        None
+    };
+
     if existed {
-        let mut ro_guard = FileReadOnlyGuard::clear_if_readonly(config_path)?;
         replace_fn(config_path, tmp_guard.path())?;
         tmp_guard.disarm();
-        if let Some(ref mut guard) = ro_guard {
-            guard.disarm();
-        }
     } else {
         std::fs::rename(tmp_guard.path(), config_path).map_err(|err| {
             LauncherError::new(
@@ -627,7 +643,10 @@ where
     } else {
         current_attrs & !FILE_ATTRIBUTE_READONLY.0
     };
-    set_file_attributes(config_path, desired_attrs)?;
+    set_attrs_fn(config_path, desired_attrs)?;
+    if let Some(ref mut guard) = ro_guard {
+        guard.disarm();
+    }
 
     let read_only_warning = if is_read_only {
         Some(READ_ONLY_WARNING.to_string())
@@ -1062,6 +1081,72 @@ mod tests {
             b"LEGACY_BACKUP_BYTES"
         );
         assert_eq!(read_config_ini_at(&config_path).expect("read").width, 1920);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn read_config_ini_rejects_oversized_file_and_reparse_point() {
+        let root = unique_temp_dir("oversized_ini");
+        let config_path = root.join("Config.ini");
+        let mut oversized = VANILLA_247_BYTES.to_vec();
+        oversized.extend_from_slice(b"\r\n;");
+        oversized.resize(1_048_577, b'A');
+        std::fs::write(&config_path, &oversized).expect("write >1 MiB Config.ini");
+
+        let err = read_config_ini_at(&config_path).expect_err(">1 MiB Config.ini must be rejected");
+        assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+
+        let target = root.join("target_dir");
+        std::fs::create_dir_all(&target).expect("mkdir target");
+        let link = root.join("Config.ini.link");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J must succeed");
+        let rep_err = read_config_ini_at(&link).expect_err("reparse point Config.ini rejected");
+        assert_eq!(rep_err.code, ErrorCode::ConfigParseFailed);
+
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ro_guard_restores_readonly_when_set_file_attributes_fails() {
+        let root = unique_temp_dir("ro_guard_set_attrs_fail");
+        let config_path = root.join("Config.ini");
+        let bak_path = root.join("Config.ini.bak");
+        std::fs::write(&config_path, VANILLA_247_BYTES).expect("seed Config.ini");
+        let attrs = get_file_attributes(&config_path).expect("attrs");
+        set_file_attributes(&config_path, attrs | FILE_ATTRIBUTE_READONLY.0).expect("set ro");
+
+        let (_, mut cfg) = parse_config_ini(VANILLA_247_BYTES).expect("parse");
+        cfg.width = 1920;
+
+        let err = write_config_ini_with_ops_and_backup(
+            &config_path,
+            &bak_path,
+            None,
+            &cfg,
+            false,
+            None,
+            replace_file_atomic,
+            |_, _| {
+                Err(LauncherError::new(
+                    ErrorCode::Win32ApiError,
+                    "simulated attr failure",
+                ))
+            },
+        )
+        .expect_err("set_attrs failure must propagate");
+        assert_eq!(err.code, ErrorCode::Win32ApiError);
+        assert!(
+            is_file_read_only(&config_path).expect("query readonly"),
+            "ro_guard must stay armed and restore FILE_ATTRIBUTE_READONLY if set_file_attributes fails"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }

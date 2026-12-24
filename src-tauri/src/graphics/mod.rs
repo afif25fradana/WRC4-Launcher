@@ -1,6 +1,10 @@
 pub mod catalog;
 pub mod download;
+pub mod dxvk_conf;
 pub mod vulkan;
+
+use dxvk_conf::{parse_dxvk_conf, update_dxvk_conf_preserving};
+pub use dxvk_conf::{render_dxvk_conf, validate_dxvk_settings};
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -14,8 +18,7 @@ use sha2::{Digest, Sha256};
 use tauri::Manager;
 
 use crate::dto::{
-    ActiveWrapper, DxvkHudPreset, DxvkSettings, DxvkVersionId, GraphicsPipelineLibraryMode,
-    GraphicsStatus, SelectedGpu,
+    ActiveWrapper, DxvkHudPreset, DxvkSettings, DxvkVersionId, GraphicsStatus, SelectedGpu,
 };
 use crate::error::{ErrorCode, LauncherError};
 use crate::win32_raii::{self, TempFileGuard, is_wrc4_process_running, write_bytes_atomic};
@@ -43,236 +46,15 @@ pub struct WrapperManifest {
     pub has_dgvoodoo_conf: bool,
 }
 
-pub fn validate_dxvk_settings(settings: &DxvkSettings) -> Result<(), LauncherError> {
-    if settings.max_frame_rate != 0 && !(30..=240).contains(&settings.max_frame_rate) {
-        return Err(LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "maxFrameRate must be 0 (uncapped) or between 30 and 240",
-        ));
-    }
-    if !matches!(settings.present_interval, -1..=2) {
-        return Err(LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "presentInterval must be -1, 0, 1, or 2",
-        ));
-    }
-    if settings.sampler_anisotropy != -1 && !(0..=16).contains(&settings.sampler_anisotropy) {
-        return Err(LauncherError::new(
-            ErrorCode::ConfigWriteFailed,
-            "samplerAnisotropy must be -1 (game default) or between 0 and 16",
-        ));
-    }
-    Ok(())
-}
-
-pub fn render_dxvk_conf(settings: &DxvkSettings) -> Result<String, LauncherError> {
-    validate_dxvk_settings(settings)?;
-    let dpi_aware = if settings.dpi_aware { "True" } else { "False" };
-    let allow_fse = if settings.allow_fse { "True" } else { "False" };
-    let gpl = match settings.enable_graphics_pipeline_library {
-        GraphicsPipelineLibraryMode::Auto => "Auto",
-        GraphicsPipelineLibraryMode::True => "True",
-        GraphicsPipelineLibraryMode::False => "False",
-    };
-
-    Ok(format!(
-        "d3d9.maxFrameRate = {}\r\nd3d9.presentInterval = {}\r\nd3d9.dpiAware = {dpi_aware}\r\ndxvk.allowFse = {allow_fse}\r\ndxvk.enableGraphicsPipelineLibrary = {gpl}\r\nd3d9.samplerAnisotropy = {}\r\n",
-        settings.max_frame_rate, settings.present_interval, settings.sampler_anisotropy
-    ))
-}
-
-fn update_dxvk_conf_preserving(
-    conf_path: &Path,
-    settings: &DxvkSettings,
-) -> Result<String, LauncherError> {
-    validate_dxvk_settings(settings)?;
-    if !conf_path.is_file() {
-        return render_dxvk_conf(settings);
-    }
-
-    let bytes =
-        win32_raii::read_file_bounded(conf_path, 1024 * 1024, ErrorCode::ConfigParseFailed)?;
-    let raw = String::from_utf8(bytes).map_err(|err| {
-        LauncherError::new(ErrorCode::ConfigParseFailed, "dxvk.conf is not valid UTF-8")
-            .with_detail(err.to_string())
-    })?;
-    let content = raw.strip_prefix('\u{FEFF}').unwrap_or(&raw);
-
-    let dpi_aware = if settings.dpi_aware { "True" } else { "False" };
-    let allow_fse = if settings.allow_fse { "True" } else { "False" };
-    let gpl = match settings.enable_graphics_pipeline_library {
-        GraphicsPipelineLibraryMode::Auto => "Auto",
-        GraphicsPipelineLibraryMode::True => "True",
-        GraphicsPipelineLibraryMode::False => "False",
-    };
-    let managed: [(&str, String); 6] = [
-        ("d3d9.maxFrameRate", settings.max_frame_rate.to_string()),
-        (
-            "d3d9.presentInterval",
-            settings.present_interval.to_string(),
-        ),
-        ("d3d9.dpiAware", dpi_aware.to_string()),
-        ("dxvk.allowFse", allow_fse.to_string()),
-        ("dxvk.enableGraphicsPipelineLibrary", gpl.to_string()),
-        (
-            "d3d9.samplerAnisotropy",
-            settings.sampler_anisotropy.to_string(),
-        ),
-    ];
-
-    let lines: Vec<&str> = content.lines().collect();
-    let mut last_idx: [Option<usize>; 6] = [None; 6];
-    let mut line_managed_idx: Vec<Option<usize>> = vec![None; lines.len()];
-
-    for (idx, line) in lines.iter().enumerate() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        if let Some((k, _)) = trimmed.split_once('=') {
-            let key = k.trim();
-            if let Some(m_idx) = managed.iter().position(|(mk, _)| *mk == key) {
-                last_idx[m_idx] = Some(idx);
-                line_managed_idx[idx] = Some(m_idx);
-            }
-        }
-    }
-
-    let mut out_lines: Vec<String> = Vec::with_capacity(lines.len() + managed.len());
-    for (idx, line) in lines.iter().enumerate() {
-        if let Some(m_idx) = line_managed_idx[idx] {
-            if last_idx[m_idx] == Some(idx) {
-                out_lines.push(format!("{} = {}", managed[m_idx].0, managed[m_idx].1));
-            }
-        } else {
-            out_lines.push((*line).to_string());
-        }
-    }
-
-    for (m_idx, (key, val)) in managed.iter().enumerate() {
-        if last_idx[m_idx].is_none() {
-            out_lines.push(format!("{key} = {val}"));
-        }
-    }
-
-    let mut result = out_lines.join("\r\n");
-    if !result.is_empty() {
-        result.push_str("\r\n");
-    }
-    Ok(result)
-}
-
-fn parse_dxvk_conf(raw: &str) -> DxvkSettings {
-    let mut cfg = DxvkSettings::default();
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
-            continue;
-        }
-        let Some((k, v)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = k.trim();
-        let val = v.trim();
-        match key {
-            "d3d9.maxFrameRate" => {
-                if let Ok(parsed) = val.parse::<u32>() {
-                    cfg.max_frame_rate = parsed;
-                }
-            }
-            "d3d9.presentInterval" => {
-                if let Ok(parsed) = val.parse::<i32>() {
-                    cfg.present_interval = parsed;
-                }
-            }
-            "d3d9.dpiAware" => {
-                if val.eq_ignore_ascii_case("true") {
-                    cfg.dpi_aware = true;
-                } else if val.eq_ignore_ascii_case("false") {
-                    cfg.dpi_aware = false;
-                }
-            }
-            "dxvk.allowFse" => {
-                if val.eq_ignore_ascii_case("true") {
-                    cfg.allow_fse = true;
-                } else if val.eq_ignore_ascii_case("false") {
-                    cfg.allow_fse = false;
-                }
-            }
-            "dxvk.enableGraphicsPipelineLibrary" => {
-                if val.eq_ignore_ascii_case("auto") {
-                    cfg.enable_graphics_pipeline_library = GraphicsPipelineLibraryMode::Auto;
-                } else if val.eq_ignore_ascii_case("true") {
-                    cfg.enable_graphics_pipeline_library = GraphicsPipelineLibraryMode::True;
-                } else if val.eq_ignore_ascii_case("false") {
-                    cfg.enable_graphics_pipeline_library = GraphicsPipelineLibraryMode::False;
-                }
-            }
-            "d3d9.samplerAnisotropy" => {
-                if let Ok(parsed) = val.parse::<i32>() {
-                    cfg.sampler_anisotropy = parsed;
-                }
-            }
-            _ => {}
-        }
-    }
-    cfg
-}
-
 pub fn validate_pe32_i386(bytes: &[u8]) -> Result<(), LauncherError> {
-    if bytes.len() < 0x40 || &bytes[0..2] != b"MZ" {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "Selected DLL is not a valid PE executable (missing MZ header)",
-        ));
-    }
-
-    let e_lfanew =
-        u32::from_le_bytes([bytes[0x3C], bytes[0x3D], bytes[0x3E], bytes[0x3F]]) as usize;
-    if e_lfanew < 0x40 || e_lfanew.checked_add(24).is_none_or(|end| end > bytes.len()) {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "Selected DLL has an invalid PE header offset",
-        ));
-    }
-
-    if &bytes[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "Selected DLL is missing PE signature",
-        ));
-    }
-
-    let machine = u16::from_le_bytes([bytes[e_lfanew + 4], bytes[e_lfanew + 5]]);
-    if machine != 0x014C {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            format!(
-                "Selected DLL must be 32-bit x86 (IMAGE_FILE_MACHINE_I386), got 0x{machine:04X}"
-            ),
-        ));
-    }
-
-    let opt_size = u16::from_le_bytes([bytes[e_lfanew + 20], bytes[e_lfanew + 21]]) as usize;
-    if opt_size < 2
-        || !e_lfanew
-            .checked_add(26)
-            .is_some_and(|end| end <= bytes.len())
-    {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "Selected DLL has a missing or truncated PE optional header",
-        ));
-    }
-    let opt_magic = u16::from_le_bytes([bytes[e_lfanew + 24], bytes[e_lfanew + 25]]);
-    if opt_magic != 0x010B {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            format!("Selected DLL optional header must be PE32 (0x010B), got 0x{opt_magic:04X}"),
-        ));
-    }
-
-    Ok(())
+    crate::pe32_validator::validate_pe32_i386_header(bytes, true)
+        .map(|_| ())
+        .map_err(|msg| {
+            LauncherError::new(
+                ErrorCode::ArchiveInvalid,
+                format!("Selected DLL is not a valid 32-bit x86 PE32 DLL: {msg}"),
+            )
+        })
 }
 
 fn manifest_path(game_dir: &Path) -> PathBuf {
@@ -403,7 +185,13 @@ fn load_graphics_prefs(settings_path: Option<&Path>) -> (Option<SelectedGpu>, Dx
     match settings_path {
         Some(path) => match settings::load_from_path(path) {
             Ok(loaded) => (loaded.selected_gpu, loaded.dxvk_hud),
-            Err(_) => (None, DxvkHudPreset::Off),
+            Err(err) => {
+                eprintln!(
+                    "Warning: failed to load graphics preferences from {}: {err}",
+                    path.display()
+                );
+                (None, DxvkHudPreset::Off)
+            }
         },
         None => (None, DxvkHudPreset::Off),
     }
@@ -663,7 +451,7 @@ where
     validate_dxvk_settings(&settings)?;
 
     let d3d9_target = game_dir.join("d3d9.dll");
-    if d3d9_target.exists() && !replace_existing {
+    if std::fs::symlink_metadata(&d3d9_target).is_ok() && !replace_existing {
         return Err(LauncherError::new(
             ErrorCode::WrapperConflict,
             "A d3d9.dll wrapper already exists; confirm replacement first",
@@ -712,7 +500,12 @@ where
         return Err(err);
     }
 
-    persist_last_dxvk_settings_non_fatal(settings_path, &settings);
+    match state.lock_settings() {
+        Ok(_settings_guard) => {
+            persist_last_dxvk_settings_non_fatal(settings_path, &settings);
+        }
+        Err(err) => eprintln!("Warning: failed to lock settings for last_dxvk_settings: {err}"),
+    }
     let (selected_gpu, dxvk_hud) = load_graphics_prefs(Some(settings_path));
 
     Ok(build_graphics_status(
@@ -772,7 +565,12 @@ where
         conf_text.as_bytes(),
         ErrorCode::ConfigWriteFailed,
     )?;
-    persist_last_dxvk_settings_non_fatal(settings_path, &settings);
+    match state.lock_settings() {
+        Ok(_settings_guard) => {
+            persist_last_dxvk_settings_non_fatal(settings_path, &settings);
+        }
+        Err(err) => eprintln!("Warning: failed to lock settings for last_dxvk_settings: {err}"),
+    }
     Ok(())
 }
 
@@ -798,7 +596,7 @@ where
         .transpose()?;
 
     let d3d9_target = game_dir.join("d3d9.dll");
-    if d3d9_target.exists() && !replace_existing {
+    if std::fs::symlink_metadata(&d3d9_target).is_ok() && !replace_existing {
         return Err(LauncherError::new(
             ErrorCode::WrapperConflict,
             "A d3d9.dll wrapper already exists; confirm replacement first",
@@ -986,11 +784,21 @@ where
     ))
 }
 
+fn resolve_settings_path_logged() -> Option<PathBuf> {
+    match settings::default_settings_path() {
+        Ok(path) => Some(path),
+        Err(err) => {
+            eprintln!("Warning: failed to resolve settings.json path: {err}");
+            None
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn probe_graphics_status(app: tauri::AppHandle) -> Result<GraphicsStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
-        let settings_path = settings::default_settings_path().ok();
+        let settings_path = resolve_settings_path_logged();
         probe_graphics_status_with_settings(
             &state,
             vulkan::probe_vulkan_live(),
@@ -1002,11 +810,15 @@ pub async fn probe_graphics_status(app: tauri::AppHandle) -> Result<GraphicsStat
 
 #[tauri::command]
 pub async fn set_graphics_preferences(
+    app: tauri::AppHandle,
     selected_gpu: Option<SelectedGpu>,
     dxvk_hud: DxvkHudPreset,
 ) -> Result<(), LauncherError> {
     crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let settings_path = settings::default_settings_path()?;
+        let _settings_guard = state.lock_settings()?;
         set_graphics_preferences_at(&settings_path, selected_gpu, dxvk_hud)
     })
     .await
@@ -1021,6 +833,7 @@ pub async fn install_dxvk(
 ) -> Result<GraphicsStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let settings_path = settings::default_settings_path()?;
         install_dxvk_with(
             &state,
@@ -1043,6 +856,7 @@ pub async fn save_dxvk_config(
 ) -> Result<(), LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let settings_path = settings::default_settings_path()?;
         save_dxvk_config_with(&state, settings, &settings_path, is_wrc4_process_running)
     })
@@ -1058,7 +872,8 @@ pub async fn import_dgvoodoo2(
 ) -> Result<GraphicsStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
-        let settings_path = settings::default_settings_path().ok();
+        let _op = state.try_begin_op()?;
+        let settings_path = resolve_settings_path_logged();
         import_dgvoodoo2_with(
             &state,
             &dll_path,
@@ -1079,7 +894,8 @@ pub async fn remove_d3d9_wrapper(
 ) -> Result<GraphicsStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
-        let settings_path = settings::default_settings_path().ok();
+        let _op = state.try_begin_op()?;
+        let settings_path = resolve_settings_path_logged();
         remove_d3d9_wrapper_with(
             &state,
             confirm_unknown,
@@ -1094,7 +910,7 @@ pub async fn remove_d3d9_wrapper(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dto::VulkanStatus;
+    use crate::dto::{GraphicsPipelineLibraryMode, VulkanStatus};
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use sha2::{Digest, Sha256};
@@ -1125,12 +941,13 @@ mod tests {
     }
 
     fn minimal_pe(machine: u16, opt_magic: u16) -> Vec<u8> {
-        let mut bytes = vec![0u8; 0x80 + 24 + 2];
+        let mut bytes = vec![0u8; 0x80 + 24 + 96];
         bytes[0..2].copy_from_slice(b"MZ");
         bytes[0x3C..0x40].copy_from_slice(&(0x80u32).to_le_bytes());
         bytes[0x80..0x84].copy_from_slice(b"PE\0\0");
         bytes[0x84..0x86].copy_from_slice(&machine.to_le_bytes());
-        bytes[0x94..0x96].copy_from_slice(&2u16.to_le_bytes());
+        bytes[0x94..0x96].copy_from_slice(&96u16.to_le_bytes());
+        bytes[0x96..0x98].copy_from_slice(&0x2000u16.to_le_bytes());
         bytes[0x98..0x9A].copy_from_slice(&opt_magic.to_le_bytes());
         bytes
     }
@@ -1224,6 +1041,19 @@ mod tests {
         let err_truncated =
             validate_pe32_i386(&truncated_opt).expect_err("truncated optional header rejected");
         assert_eq!(err_truncated.code, ErrorCode::ArchiveInvalid);
+
+        // 32-bit EXE without IMAGE_FILE_DLL (0x2000) must be rejected.
+        let mut exe_no_dll = vec![0u8; 0x80 + 24 + 96];
+        exe_no_dll[0..2].copy_from_slice(b"MZ");
+        exe_no_dll[0x3C..0x40].copy_from_slice(&(0x80u32).to_le_bytes());
+        exe_no_dll[0x80..0x84].copy_from_slice(b"PE\0\0");
+        exe_no_dll[0x84..0x86].copy_from_slice(&0x014Cu16.to_le_bytes());
+        exe_no_dll[0x94..0x96].copy_from_slice(&96u16.to_le_bytes());
+        exe_no_dll[0x96..0x98].copy_from_slice(&0u16.to_le_bytes());
+        exe_no_dll[0x98..0x9A].copy_from_slice(&0x010Bu16.to_le_bytes());
+        let err_exe =
+            validate_pe32_i386(&exe_no_dll).expect_err("PE32 EXE without DLL flag rejected");
+        assert_eq!(err_exe.code, ErrorCode::ArchiveInvalid);
     }
 
     #[test]

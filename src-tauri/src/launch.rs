@@ -434,6 +434,7 @@ pub async fn launch_wrc4(
 ) -> Result<LaunchResult, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let settings_path = settings::default_settings_path()?;
         launch_wrc4_with(&state, affinity_mode, &settings_path)
     })
@@ -452,10 +453,14 @@ pub(crate) fn set_post_launch_behavior_with(
 
 #[tauri::command]
 pub async fn set_post_launch_behavior(
+    app: tauri::AppHandle,
     behavior: PostLaunchBehavior,
 ) -> Result<PostLaunchBehavior, LauncherError> {
     crate::run_blocking(move || {
+        let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let settings_path = settings::default_settings_path()?;
+        let _settings_guard = state.lock_settings()?;
         set_post_launch_behavior_with(&settings_path, behavior)
     })
     .await
@@ -484,7 +489,9 @@ pub async fn apply_post_launch_behavior(app: tauri::AppHandle) -> Result<(), Lau
             if let Some(win) = app.get_webview_window("main") {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_millis(80));
-                    let _ = win.close();
+                    if let Err(err) = win.close() {
+                        eprintln!("Warning: failed to close launcher window after launch: {err}");
+                    }
                 });
             }
             Ok(())
@@ -731,7 +738,14 @@ where
 
     guard.resume()?;
 
-    persist_preferred_affinity_mode_non_fatal(settings_path, affinity_mode);
+    match state.lock_settings() {
+        Ok(_settings_guard) => {
+            persist_preferred_affinity_mode_non_fatal(settings_path, affinity_mode);
+        }
+        Err(err) => {
+            eprintln!("Warning: failed to lock settings for preferred_affinity_mode: {err}");
+        }
+    }
 
     Ok(LaunchResult {
         pid: pi.dwProcessId,

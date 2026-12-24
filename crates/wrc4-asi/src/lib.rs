@@ -2,6 +2,11 @@ pub mod pe;
 #[cfg(target_arch = "x86")]
 pub mod proxy;
 
+#[cfg(any(target_arch = "x86", test))]
+fn is_valid_hook_target(orig: usize, hook_addr: usize) -> bool {
+    orig != 0 && orig != hook_addr
+}
+
 #[cfg(target_arch = "x86")]
 mod hook {
     use core::ffi::c_void;
@@ -57,17 +62,18 @@ mod hook {
         }
     }
 
-    unsafe extern "C" fn hook_show_configuration_dialog(_b_skip: u8, p_arg2: *mut c_void) -> i32 {
+    unsafe extern "C" fn hook_show_configuration_dialog(_b_skip: u32, p_arg2: *mut c_void) -> i32 {
         let orig = ORIG_SHOW_CONFIG_DIALOG.load(Ordering::Acquire);
-        if orig == 0 {
+        let hook_addr = hook_show_configuration_dialog as *const () as usize;
+        if !crate::is_valid_hook_target(orig, hook_addr) {
             return 0;
         }
         // SAFETY: `orig` was captured from the IAT slot for `ShowConfigurationDialog`,
-        // which uses `extern "C" fn(u8, *mut c_void) -> i32`.
-        let orig_fn: unsafe extern "C" fn(u8, *mut c_void) -> i32 =
+        // which takes a 32-bit BOOL-widened `b_skip` on x86 cdecl (`extern "C" fn(u32, *mut c_void) -> i32`).
+        let orig_fn: unsafe extern "C" fn(u32, *mut c_void) -> i32 =
             unsafe { core::mem::transmute(orig) };
         // SAFETY: Invoking the original function with `b_skip = 1` skips the stock dialog.
-        unsafe { orig_fn(1, p_arg2) }
+        unsafe { orig_fn(1u32, p_arg2) }
     }
 
     fn read_exe_path(buf: &mut [u16; 512]) -> Option<&[u16]> {
@@ -157,16 +163,30 @@ mod hook {
                         } {
                             // SAFETY: `slot_ptr` is valid and readable/writable under `VirtualProtectGuard`.
                             let orig = unsafe { slot_ptr.read() };
-                            ORIG_SHOW_CONFIG_DIALOG.store(orig, Ordering::Release);
-                            // SAFETY: `slot_ptr` is writable under `VirtualProtectGuard`.
-                            unsafe {
-                                slot_ptr.write(hook_show_configuration_dialog as *const () as usize)
-                            };
+                            let hook_addr = hook_show_configuration_dialog as *const () as usize;
+                            if crate::is_valid_hook_target(orig, hook_addr) {
+                                ORIG_SHOW_CONFIG_DIALOG.store(orig, Ordering::Release);
+                                // SAFETY: `slot_ptr` is writable under `VirtualProtectGuard`.
+                                unsafe { slot_ptr.write(hook_addr) };
+                            }
                         }
                     }
                 }
             }
         }
         1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_valid_hook_target;
+
+    #[test]
+    fn hook_target_guard_rejects_null_and_self_hook() {
+        let hook_addr = 0x1000_1234usize;
+        assert!(!is_valid_hook_target(0, hook_addr));
+        assert!(!is_valid_hook_target(hook_addr, hook_addr));
+        assert!(is_valid_hook_target(0x2000_5678usize, hook_addr));
     }
 }

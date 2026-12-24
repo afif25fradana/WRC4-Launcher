@@ -1,9 +1,11 @@
+use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_NO_MORE_FILES, HANDLE, INVALID_HANDLE_VALUE, WIN32_ERROR,
@@ -117,12 +119,173 @@ pub fn is_file_read_only(path: &Path) -> Result<bool, LauncherError> {
     Ok((attrs & FILE_ATTRIBUTE_READONLY.0) != 0)
 }
 
+const HASH_BUFFER_SIZE: usize = 64 * 1024;
+
+fn path_exists_non_reparse(path: &Path, error_code: ErrorCode) -> Result<bool, LauncherError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+                return Err(LauncherError::new(
+                    error_code,
+                    "Reparse points and symlinks are not allowed",
+                )
+                .with_detail(path.display().to_string()));
+            }
+            Ok(true)
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(
+            LauncherError::new(error_code, "Failed to inspect path metadata")
+                .with_detail(format!("{}: {err}", path.display())),
+        ),
+    }
+}
+
+pub(crate) fn format_sha256_hex(digest: &[u8]) -> String {
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(&mut out, "{byte:02x}");
+    }
+    out
+}
+
+pub(crate) fn compute_file_sha256_hex(
+    path: &Path,
+    error_code: ErrorCode,
+) -> Result<String, LauncherError> {
+    reject_reparse_point(path, error_code)?;
+    let mut file = File::open(path).map_err(|err| {
+        LauncherError::new(error_code, "Failed to open file for SHA-256 verification")
+            .with_detail(format!("{}: {err}", path.display()))
+    })?;
+
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; HASH_BUFFER_SIZE];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => {
+                return Err(LauncherError::new(
+                    error_code,
+                    "Failed while reading file for SHA-256 verification",
+                )
+                .with_detail(format!("{}: {err}", path.display())));
+            }
+        }
+    }
+
+    Ok(format_sha256_hex(&hasher.finalize()))
+}
+
+pub(crate) fn next_temp_path(
+    target: &Path,
+    error_code: ErrorCode,
+) -> Result<PathBuf, LauncherError> {
+    let parent = target
+        .parent()
+        .ok_or_else(|| LauncherError::new(error_code, "Target path has no parent directory"))?;
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let file_name = target
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or("file.tmp");
+    Ok(parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id())))
+}
+
+pub(crate) fn stream_copy_and_hash_bounded(
+    src: &Path,
+    dst_tmp: &Path,
+    max_bytes: u64,
+    error_code: ErrorCode,
+) -> Result<(u64, String), LauncherError> {
+    reject_reparse_point(src, error_code)?;
+    let meta = std::fs::symlink_metadata(src).map_err(|err| {
+        LauncherError::new(error_code, "Failed to inspect source file")
+            .with_detail(format!("{}: {err}", src.display()))
+    })?;
+    if !meta.is_file() {
+        return Err(
+            LauncherError::new(error_code, "Source entry is not a regular file")
+                .with_detail(src.display().to_string()),
+        );
+    }
+    if meta.len() > max_bytes {
+        return Err(LauncherError::new(
+            error_code,
+            format!("File exceeds maximum allowed size of {max_bytes} bytes"),
+        )
+        .with_detail(format!("{} ({} bytes)", src.display(), meta.len())));
+    }
+
+    let mut dst_guard = TempFileGuard::new(dst_tmp.to_path_buf());
+    let mut src_file = File::open(src).map_err(|err| {
+        LauncherError::new(error_code, "Failed to open source file")
+            .with_detail(format!("{}: {err}", src.display()))
+    })?;
+    let mut dst_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst_tmp)
+        .map_err(|err| {
+            LauncherError::new(error_code, "Failed to create temporary destination file")
+                .with_detail(format!("{}: {err}", dst_tmp.display()))
+        })?;
+
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; HASH_BUFFER_SIZE];
+    let mut total: u64 = 0;
+
+    loop {
+        let n = match src_file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(err) => {
+                return Err(
+                    LauncherError::new(error_code, "Failed while reading source file")
+                        .with_detail(format!("{}: {err}", src.display())),
+                );
+            }
+        };
+        total = total.checked_add(n as u64).ok_or_else(|| {
+            LauncherError::new(error_code, "File size overflow while copying")
+                .with_detail(src.display().to_string())
+        })?;
+        if total > max_bytes {
+            return Err(LauncherError::new(
+                error_code,
+                format!("File exceeded maximum allowed size of {max_bytes} bytes while copying"),
+            )
+            .with_detail(src.display().to_string()));
+        }
+        dst_file.write_all(&buf[..n]).map_err(|err| {
+            LauncherError::new(
+                error_code,
+                "Failed while writing temporary destination file",
+            )
+            .with_detail(format!("{}: {err}", dst_tmp.display()))
+        })?;
+        hasher.update(&buf[..n]);
+    }
+
+    dst_file.sync_all().map_err(|err| {
+        LauncherError::new(error_code, "Failed to sync temporary destination file")
+            .with_detail(format!("{}: {err}", dst_tmp.display()))
+    })?;
+
+    dst_guard.disarm();
+    Ok((total, format_sha256_hex(&hasher.finalize())))
+}
+
 pub fn replace_file_atomic_with_code(
     target: &Path,
     replacement: &Path,
     error_code: ErrorCode,
 ) -> Result<(), LauncherError> {
-    if !target.exists() {
+    reject_reparse_point(replacement, error_code)?;
+    if !path_exists_non_reparse(target, error_code)? {
         return std::fs::rename(replacement, target).map_err(|err| {
             LauncherError::new(error_code, "Failed to move replacement file into place")
                 .with_detail(format!(
@@ -172,12 +335,7 @@ pub(crate) fn write_bytes_atomic(
             .with_detail(err.to_string())
     })?;
 
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = target
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("file.tmp");
-    let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    let tmp_path = next_temp_path(target, error_code)?;
     let mut guard = TempFileGuard::new(tmp_path.clone());
 
     let write_res = (|| -> Result<(), std::io::Error> {
@@ -197,7 +355,7 @@ pub(crate) fn write_bytes_atomic(
         );
     }
 
-    let mut ro_guard = if target.exists() {
+    let mut ro_guard = if path_exists_non_reparse(target, error_code)? {
         FileReadOnlyGuard::clear_if_readonly(target)?
     } else {
         None
@@ -216,6 +374,7 @@ pub(crate) fn copy_file_atomic_with_code(
     source: &Path,
     error_code: ErrorCode,
 ) -> Result<(), LauncherError> {
+    reject_reparse_point(source, error_code)?;
     let parent = target
         .parent()
         .ok_or_else(|| LauncherError::new(error_code, "Target path has no parent directory"))?;
@@ -224,12 +383,7 @@ pub(crate) fn copy_file_atomic_with_code(
             .with_detail(err.to_string())
     })?;
 
-    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = target
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or("file.tmp");
-    let tmp_path = parent.join(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    let tmp_path = next_temp_path(target, error_code)?;
     let mut guard = TempFileGuard::new(tmp_path.clone());
 
     let copy_res = (|| -> Result<(), std::io::Error> {
@@ -253,7 +407,7 @@ pub(crate) fn copy_file_atomic_with_code(
         );
     }
 
-    let mut ro_guard = if target.exists() {
+    let mut ro_guard = if path_exists_non_reparse(target, error_code)? {
         FileReadOnlyGuard::clear_if_readonly(target)?
     } else {
         None
@@ -271,38 +425,43 @@ pub(crate) fn reject_reparse_point(
     path: &Path,
     error_code: ErrorCode,
 ) -> Result<(), LauncherError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0) != 0 {
+    path_exists_non_reparse(path, error_code).map(|_| ())
+}
+
+pub(crate) fn reject_reparse_points_under(
+    base: &Path,
+    rel: &Path,
+    error_code: ErrorCode,
+) -> Result<(), LauncherError> {
+    reject_reparse_point(base, error_code)?;
+    let mut current = base.to_path_buf();
+    for component in rel.components() {
+        match component {
+            Component::Normal(seg) => {
+                current.push(seg);
+                reject_reparse_point(&current, error_code)?;
+            }
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => {
                 return Err(LauncherError::new(
                     error_code,
-                    "Reparse points and symlinks are not allowed",
+                    "Relative path contains disallowed segment",
                 )
-                .with_detail(path.display().to_string()));
+                .with_detail(rel.display().to_string()));
             }
-            Ok(())
         }
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(
-            LauncherError::new(error_code, "Failed to inspect path metadata")
-                .with_detail(format!("{}: {err}", path.display())),
-        ),
     }
+    Ok(())
 }
 
 pub(crate) fn remove_file_if_exists_clearing_readonly(
     path: &Path,
     error_code: ErrorCode,
 ) -> Result<bool, LauncherError> {
-    match std::fs::metadata(path) {
-        Ok(_) => {}
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(err) => {
-            return Err(
-                LauncherError::new(error_code, "Failed to inspect file before removal")
-                    .with_detail(format!("{}: {err}", path.display())),
-            );
-        }
+    if !path_exists_non_reparse(path, error_code)? {
+        return Ok(false);
     }
 
     let mut ro_guard = FileReadOnlyGuard::clear_if_readonly(path)?;
@@ -329,6 +488,7 @@ pub(crate) fn read_file_bounded(
     max_bytes: u64,
     error_code: ErrorCode,
 ) -> Result<Vec<u8>, LauncherError> {
+    reject_reparse_point(path, error_code)?;
     let file = File::open(path).map_err(|err| {
         LauncherError::new(error_code, "Failed to open file")
             .with_detail(format!("{}: {err}", path.display()))
@@ -359,6 +519,7 @@ pub struct FileReadOnlyGuard {
 
 impl FileReadOnlyGuard {
     pub fn clear_if_readonly(path: &Path) -> Result<Option<Self>, LauncherError> {
+        reject_reparse_point(path, ErrorCode::Win32ApiError)?;
         let attrs = get_file_attributes(path)?;
         if (attrs & FILE_ATTRIBUTE_READONLY.0) == 0 {
             return Ok(None);
@@ -1060,5 +1221,172 @@ mod tests {
             ErrorCode::SaveSnapshotIoFailed,
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_file_if_exists_clearing_readonly_rejects_junction_without_touching_target() {
+        use super::remove_file_if_exists_clearing_readonly;
+        use crate::error::ErrorCode;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("wrc4_raii_junction_{}_{nanos}", std::process::id()));
+        let target = root.join("target");
+        let link = root.join("link");
+        std::fs::create_dir_all(&target).expect("mkdir target");
+        let sentinel = target.join("keep.txt");
+        std::fs::write(&sentinel, b"keep").expect("write sentinel");
+
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&target)
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J must succeed");
+
+        let err = remove_file_if_exists_clearing_readonly(&link, ErrorCode::SaveSnapshotInvalid)
+            .expect_err("junction must be rejected as reparse point");
+        assert_eq!(err.code, ErrorCode::SaveSnapshotInvalid);
+        assert!(
+            err.message.to_ascii_lowercase().contains("reparse"),
+            "expected reparse-point rejection, got: {}",
+            err.message
+        );
+        assert!(sentinel.is_file(), "junction target must remain untouched");
+
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reject_reparse_points_under_rejects_intermediate_junction_and_traversal() {
+        use super::{
+            copy_file_atomic_with_code, reject_reparse_points_under, replace_file_atomic_with_code,
+            write_bytes_atomic,
+        };
+        use crate::error::ErrorCode;
+        use std::path::Path;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("wrc4_raii_under_{}_{nanos}", std::process::id()));
+        let base = root.join("base");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&base).expect("mkdir base");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        std::fs::write(outside.join("secret.dat"), b"secret").expect("write secret");
+
+        let link = base.join("Saves");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J must succeed");
+
+        let err = reject_reparse_points_under(
+            &base,
+            Path::new("Saves/secret.dat"),
+            ErrorCode::SaveSnapshotInvalid,
+        )
+        .expect_err("intermediate junction must be rejected");
+        assert_eq!(err.code, ErrorCode::SaveSnapshotInvalid);
+
+        let trav = reject_reparse_points_under(
+            &base,
+            Path::new("../outside/secret.dat"),
+            ErrorCode::SaveSnapshotInvalid,
+        )
+        .expect_err("parent traversal must be rejected");
+        assert_eq!(trav.code, ErrorCode::SaveSnapshotInvalid);
+
+        assert_eq!(
+            write_bytes_atomic(&link, b"x", ErrorCode::SaveSnapshotInvalid)
+                .expect_err("write_bytes_atomic must reject junction")
+                .code,
+            ErrorCode::SaveSnapshotInvalid
+        );
+        let src = root.join("src.bin");
+        std::fs::write(&src, b"abc").expect("write src");
+        assert_eq!(
+            copy_file_atomic_with_code(&link, &src, ErrorCode::SaveSnapshotInvalid)
+                .expect_err("copy_file_atomic must reject junction target")
+                .code,
+            ErrorCode::SaveSnapshotInvalid
+        );
+        assert_eq!(
+            replace_file_atomic_with_code(&link, &src, ErrorCode::SaveSnapshotInvalid)
+                .expect_err("replace_file_atomic must reject junction target")
+                .code,
+            ErrorCode::SaveSnapshotInvalid
+        );
+        let read_err = super::read_file_bounded(&link, 1024, ErrorCode::SaveSnapshotInvalid)
+            .expect_err("read_file_bounded must reject junction");
+        assert_eq!(read_err.code, ErrorCode::SaveSnapshotInvalid);
+        assert!(
+            read_err.message.contains("Reparse points"),
+            "unexpected read_file_bounded error: {}",
+            read_err.message
+        );
+        let ro_err = super::FileReadOnlyGuard::clear_if_readonly(&link)
+            .expect_err("clear_if_readonly must reject junction");
+        assert_eq!(ro_err.code, ErrorCode::Win32ApiError);
+        assert!(
+            ro_err.message.contains("Reparse points"),
+            "unexpected clear_if_readonly error: {}",
+            ro_err.message
+        );
+        assert_eq!(
+            std::fs::read(outside.join("secret.dat")).expect("secret intact"),
+            b"secret"
+        );
+
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stream_copy_and_hash_bounded_matches_sha256_and_cleans_up_on_limit() {
+        use super::{compute_file_sha256_hex, stream_copy_and_hash_bounded};
+        use crate::error::ErrorCode;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("wrc4_raii_stream_{}_{nanos}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("mkdir root");
+        let src = root.join("payload.bin");
+        let dst = root.join("payload.tmp");
+        let data = vec![0x5Au8; 100_000];
+        std::fs::write(&src, &data).expect("write src");
+
+        let (size, digest) =
+            stream_copy_and_hash_bounded(&src, &dst, 100_000, ErrorCode::SaveSnapshotIoFailed)
+                .expect("stream copy at exact bound");
+        assert_eq!(size, 100_000);
+        assert_eq!(std::fs::read(&dst).expect("read dst"), data);
+        assert_eq!(
+            digest,
+            compute_file_sha256_hex(&src, ErrorCode::SaveSnapshotIoFailed).expect("sha256")
+        );
+
+        let over_dst = root.join("over.tmp");
+        let err =
+            stream_copy_and_hash_bounded(&src, &over_dst, 99_999, ErrorCode::SaveSnapshotIoFailed)
+                .expect_err("oversized file must fail");
+        assert_eq!(err.code, ErrorCode::SaveSnapshotIoFailed);
+        assert!(!over_dst.exists(), "temp file must be cleaned up on error");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

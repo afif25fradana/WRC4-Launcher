@@ -129,6 +129,8 @@ pub fn parse_mix(raw: &[u8]) -> Result<MixArchive, LauncherError> {
         return Err(mix_err(format!("Invalid MIX table_off {table_off}")));
     }
 
+    let payload_budget = table_off - MIX_HEADER_SIZE;
+    let mut total_payload_bytes: usize = 0;
     let mut off = table_off;
     let mut entries = Vec::with_capacity(count.min(1024));
     for _ in 0..count {
@@ -177,6 +179,14 @@ pub fn parse_mix(raw: &[u8]) -> Result<MixArchive, LauncherError> {
                     "MIX entry `{name}` payload range {p_start}..{p_end} outside 32..{table_off}"
                 )));
             }
+            total_payload_bytes = total_payload_bytes
+                .checked_add(comp_size as usize)
+                .ok_or_else(|| mix_err("MIX total payload size overflow"))?;
+            if total_payload_bytes > payload_budget {
+                return Err(mix_err(format!(
+                    "MIX total payload bytes {total_payload_bytes} exceeds payload region {payload_budget}"
+                )));
+            }
             raw[p_start..p_end].to_vec()
         };
 
@@ -211,7 +221,22 @@ pub fn serialize_mix(archive: &MixArchive) -> Result<Vec<u8>, LauncherError> {
     if archive.version != 1 || archive.flags != 1 {
         return Err(mix_err("Only MIX v1 (flags=1) archives can be serialized"));
     }
+    if archive.entries.len() > MAX_MIX_ENTRIES {
+        return Err(mix_err(format!(
+            "MIX entry count {} exceeds maximum of {MAX_MIX_ENTRIES}",
+            archive.entries.len()
+        )));
+    }
+    for entry in &archive.entries {
+        if entry.name.is_empty() || entry.name.len() > 4096 {
+            return Err(mix_err(format!(
+                "Invalid MIX entry name length {}",
+                entry.name.len()
+            )));
+        }
+    }
 
+    let max_body_bytes = MAX_MIX_ARCHIVE_BYTES - MIX_TAIL_SIZE;
     let mut buf = vec![0u8; MIX_HEADER_SIZE];
     let mut toc_meta = Vec::with_capacity(archive.entries.len());
 
@@ -228,6 +253,12 @@ pub fn serialize_mix(archive: &MixArchive) -> Result<Vec<u8>, LauncherError> {
             ));
         } else {
             let aligned = align32(buf.len());
+            let next_end = aligned
+                .checked_add(entry.payload.len())
+                .ok_or_else(|| mix_err("MIX serialized payload size overflow"))?;
+            if next_end > max_body_bytes {
+                return Err(mix_err("Serialized MIX archive exceeds maximum size bound"));
+            }
             buf.resize(aligned, 0u8);
             let data_off =
                 u32::try_from(buf.len()).map_err(|_| mix_err("MIX data_off exceeds u32 range"))?;
@@ -247,6 +278,9 @@ pub fn serialize_mix(archive: &MixArchive) -> Result<Vec<u8>, LauncherError> {
     }
 
     let aligned_toc = align32(buf.len());
+    if aligned_toc > max_body_bytes {
+        return Err(mix_err("Serialized MIX archive exceeds maximum size bound"));
+    }
     buf.resize(aligned_toc, 0u8);
     let table_off =
         u32::try_from(buf.len()).map_err(|_| mix_err("MIX table_off exceeds u32 range"))?;
@@ -261,6 +295,17 @@ pub fn serialize_mix(archive: &MixArchive) -> Result<Vec<u8>, LauncherError> {
         plain.push(0u8);
         let nlen =
             u32::try_from(plain.len()).map_err(|_| mix_err("MIX TOC name exceeds u32 length"))?;
+        let toc_entry_bytes = 4usize
+            .checked_add(plain.len())
+            .and_then(|n| n.checked_add(MIX_TOC_META_SIZE))
+            .ok_or_else(|| mix_err("MIX TOC entry size overflow"))?;
+        let next_end = buf
+            .len()
+            .checked_add(toc_entry_bytes)
+            .ok_or_else(|| mix_err("MIX serialized TOC size overflow"))?;
+        if next_end > max_body_bytes {
+            return Err(mix_err("Serialized MIX archive exceeds maximum size bound"));
+        }
         buf.extend_from_slice(&nlen.to_le_bytes());
         for (j, b) in plain.into_iter().enumerate() {
             buf.push(b ^ (((j.wrapping_mul(0x3A)) & 0xFF) as u8));
@@ -280,9 +325,6 @@ pub fn serialize_mix(archive: &MixArchive) -> Result<Vec<u8>, LauncherError> {
     buf[8..12].copy_from_slice(&table_off.to_le_bytes());
     buf[12..16].copy_from_slice(&archive.flags.to_le_bytes());
 
-    if buf.len() + MIX_TAIL_SIZE > MAX_MIX_ARCHIVE_BYTES {
-        return Err(mix_err("Serialized MIX archive exceeds maximum size bound"));
-    }
     let tail = compute_mix_tail(&buf);
     buf.extend_from_slice(&tail);
     Ok(buf)
@@ -533,6 +575,84 @@ mod tests {
         assert_eq!(
             decompress_entry(&bomb_entry)
                 .expect_err("oversized entry")
+                .code,
+            ErrorCode::MixPatchFailed
+        );
+    }
+
+    #[test]
+    fn parse_mix_rejects_overlapping_toc_payloads_exceeding_region() {
+        let payload_len = 64 * 1024usize;
+        let overlap_count = 4usize; // 4 * 64 KiB = 256 KiB > 64 KiB region
+        let table_off = MIX_HEADER_SIZE + payload_len;
+        let mut buf = vec![0u8; table_off];
+        buf[0..4].copy_from_slice(&1u32.to_le_bytes());
+        buf[4..8].copy_from_slice(&(overlap_count as u32).to_le_bytes());
+        buf[8..12].copy_from_slice(&(table_off as u32).to_le_bytes());
+        buf[12..16].copy_from_slice(&1u32.to_le_bytes());
+        for i in 0..overlap_count {
+            let name = format!("O{i}.BIN\0");
+            buf.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            for (j, b) in name.bytes().enumerate() {
+                buf.push(b ^ (((j.wrapping_mul(0x3A)) & 0xFF) as u8));
+            }
+            buf.extend_from_slice(&(MIX_HEADER_SIZE as u32).to_le_bytes());
+            buf.extend_from_slice(&(payload_len as u32).to_le_bytes());
+            buf.extend_from_slice(&(payload_len as u32).to_le_bytes());
+            buf.extend_from_slice(&EFLAGS_UNCOMPRESSED.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes());
+        }
+        let tail = compute_mix_tail(&buf);
+        buf.extend_from_slice(&tail);
+
+        let err = parse_mix(&buf).expect_err("overlapping payloads exceeding region must fail");
+        assert_eq!(err.code, ErrorCode::MixPatchFailed);
+    }
+
+    #[test]
+    fn serialize_mix_rejects_excess_entries_and_oversized_name_upfront() {
+        let many_entries = (0..=MAX_MIX_ENTRIES)
+            .map(|i| MixEntry {
+                name: format!("E{i}"),
+                data_off: 0,
+                comp_size: 0,
+                uncomp_size: 0,
+                eflags: EFLAGS_EXTERNAL,
+                ft_hi: 0,
+                ft_lo: 0,
+                payload: Vec::new(),
+            })
+            .collect();
+        let archive = MixArchive {
+            version: 1,
+            flags: 1,
+            entries: many_entries,
+        };
+        assert_eq!(
+            serialize_mix(&archive)
+                .expect_err("MAX_MIX_ENTRIES + 1 must fail")
+                .code,
+            ErrorCode::MixPatchFailed
+        );
+
+        let bad_name_archive = MixArchive {
+            version: 1,
+            flags: 1,
+            entries: vec![MixEntry {
+                name: "A".repeat(4097),
+                data_off: 0,
+                comp_size: 0,
+                uncomp_size: 0,
+                eflags: EFLAGS_EXTERNAL,
+                ft_hi: 0,
+                ft_lo: 0,
+                payload: Vec::new(),
+            }],
+        };
+        assert_eq!(
+            serialize_mix(&bad_name_archive)
+                .expect_err("oversized entry name must fail")
                 .code,
             ErrorCode::MixPatchFailed
         );

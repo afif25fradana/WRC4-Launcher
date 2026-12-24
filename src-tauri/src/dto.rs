@@ -259,14 +259,6 @@ pub enum PostLaunchBehavior {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SaveSnapshotFileEntry {
-    pub relative_path: String,
-    pub size_bytes: u64,
-    pub sha256: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct SaveSnapshotInfo {
     pub id: String,
     pub label: String,

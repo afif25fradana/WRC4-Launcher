@@ -18,7 +18,6 @@ pub const VERSION_DLL_NAME: &str = "version.dll";
 pub const UNKNOWN_VERSION_BACKUP_NAME: &str = "unknown_version.dll.bak";
 
 const MAX_ASI_DLL_BYTES: u64 = 16 * 1024 * 1024;
-const EXPECTED_ASI_EXPORT_COUNT: u32 = 17;
 
 #[cfg(feature = "embed-asi")]
 pub const EMBEDDED_ASI_DLL: Option<&[u8]> = Some(include_bytes!(env!("WRC4_ASI_RESOLVED_PATH")));
@@ -46,121 +45,9 @@ fn unknown_backup_path(game_dir: &Path) -> PathBuf {
         .join(UNKNOWN_VERSION_BACKUP_NAME)
 }
 
-fn read_u16_le(bytes: &[u8], off: usize) -> Option<u16> {
-    let slice: [u8; 2] = bytes.get(off..off.checked_add(2)?)?.try_into().ok()?;
-    Some(u16::from_le_bytes(slice))
-}
-
-fn read_u32_le(bytes: &[u8], off: usize) -> Option<u32> {
-    let slice: [u8; 4] = bytes.get(off..off.checked_add(4)?)?.try_into().ok()?;
-    Some(u32::from_le_bytes(slice))
-}
-
 pub fn validate_asi_pe32_17_exports(bytes: &[u8]) -> Result<(), LauncherError> {
-    if read_u16_le(bytes, 0) != Some(0x5A4D) {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "ASI DLL is missing MZ header",
-        ));
-    }
-    let e_lfanew = read_u32_le(bytes, 0x3C).ok_or_else(|| {
-        LauncherError::new(ErrorCode::ArchiveInvalid, "ASI DLL has invalid PE offset")
-    })? as usize;
-    if e_lfanew < 0x40 || bytes.get(e_lfanew..e_lfanew + 4) != Some(b"PE\0\0") {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "ASI DLL is missing PE signature",
-        ));
-    }
-    let machine = read_u16_le(bytes, e_lfanew + 4).ok_or_else(|| {
-        LauncherError::new(ErrorCode::ArchiveInvalid, "ASI DLL missing COFF machine")
-    })?;
-    if machine != 0x014C {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            format!("ASI DLL must be 32-bit x86 (0x014C), got 0x{machine:04X}"),
-        ));
-    }
-    let num_sections = read_u16_le(bytes, e_lfanew + 6).unwrap_or(0) as usize;
-    let opt_size = read_u16_le(bytes, e_lfanew + 20).unwrap_or(0) as usize;
-    let opt_off = e_lfanew + 24;
-    if opt_size < 104
-        || opt_off
-            .checked_add(opt_size)
-            .is_none_or(|end| end > bytes.len())
-    {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "ASI DLL has truncated PE32 optional header",
-        ));
-    }
-    let opt_magic = read_u16_le(bytes, opt_off).unwrap_or(0);
-    if opt_magic != 0x010B {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            format!("ASI DLL optional header must be PE32 (0x010B), got 0x{opt_magic:04X}"),
-        ));
-    }
-    let num_rvas = read_u32_le(bytes, opt_off + 92).unwrap_or(0);
-    if num_rvas < 1 {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "ASI DLL has no export data directory",
-        ));
-    }
-    let export_rva = read_u32_le(bytes, opt_off + 96).unwrap_or(0);
-    let export_size = read_u32_le(bytes, opt_off + 100).unwrap_or(0);
-    if export_rva == 0 || export_size < 40 {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "ASI DLL has empty or truncated export directory",
-        ));
-    }
-
-    let sec_table_off = opt_off + opt_size;
-    let mut export_file_off = None;
-    for i in 0..num_sections {
-        let sec_off = sec_table_off + i * 40;
-        let Some(virt_size) = read_u32_le(bytes, sec_off + 8) else {
-            break;
-        };
-        let Some(virt_addr) = read_u32_le(bytes, sec_off + 12) else {
-            break;
-        };
-        let Some(raw_size) = read_u32_le(bytes, sec_off + 16) else {
-            break;
-        };
-        let Some(raw_ptr) = read_u32_le(bytes, sec_off + 20) else {
-            break;
-        };
-        let span = virt_size.max(raw_size);
-        if export_rva >= virt_addr && export_rva < virt_addr.saturating_add(span) {
-            let delta = export_rva - virt_addr;
-            if delta.saturating_add(40) <= raw_size {
-                export_file_off = Some((raw_ptr + delta) as usize);
-                break;
-            }
-        }
-    }
-
-    let export_off = export_file_off.ok_or_else(|| {
-        LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            "ASI DLL export directory RVA could not be mapped",
-        )
-    })?;
-    let num_functions = read_u32_le(bytes, export_off + 20).unwrap_or(0);
-    let num_names = read_u32_le(bytes, export_off + 24).unwrap_or(0);
-    if num_functions < EXPECTED_ASI_EXPORT_COUNT || num_names < EXPECTED_ASI_EXPORT_COUNT {
-        return Err(LauncherError::new(
-            ErrorCode::ArchiveInvalid,
-            format!(
-                "ASI DLL must export at least {EXPECTED_ASI_EXPORT_COUNT} version.dll symbols, got ({num_functions}, {num_names})"
-            ),
-        ));
-    }
-
-    Ok(())
+    crate::pe32_validator::validate_pe32_17_exports(bytes)
+        .map_err(|reason| LauncherError::new(ErrorCode::ArchiveInvalid, reason))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -216,7 +103,16 @@ fn file_sha256_bounded(path: &Path) -> Result<String, LauncherError> {
     Ok(out)
 }
 
+fn reject_asi_reparse_points(game_dir: &Path) -> Result<(), LauncherError> {
+    win32_raii::reject_reparse_point(&game_dir.join(LAUNCHER_META_DIR), ErrorCode::Win32ApiError)?;
+    win32_raii::reject_reparse_point(&manifest_path(game_dir), ErrorCode::Win32ApiError)?;
+    win32_raii::reject_reparse_point(&version_dll_path(game_dir), ErrorCode::Win32ApiError)?;
+    win32_raii::reject_reparse_point(&unknown_backup_path(game_dir), ErrorCode::Win32ApiError)?;
+    Ok(())
+}
+
 fn read_manifest(game_dir: &Path) -> Result<Option<AsiManifest>, LauncherError> {
+    reject_asi_reparse_points(game_dir)?;
     let path = manifest_path(game_dir);
     match std::fs::metadata(&path) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -257,6 +153,7 @@ fn read_manifest(game_dir: &Path) -> Result<Option<AsiManifest>, LauncherError> 
 }
 
 pub fn is_managed_asi_active(game_dir: &Path) -> Result<bool, LauncherError> {
+    reject_asi_reparse_points(game_dir)?;
     let Some(manifest) = read_manifest(game_dir)? else {
         return Ok(false);
     };
@@ -272,6 +169,7 @@ pub fn get_asi_status_at(
     game_dir: &Path,
     skip_stock_dialog: bool,
 ) -> Result<AsiStatus, LauncherError> {
+    reject_asi_reparse_points(game_dir)?;
     let manifest = read_manifest(game_dir)?;
     let dll = version_dll_path(game_dir);
     let dll_exists = dll.is_file();
@@ -323,22 +221,15 @@ fn probe_status_for_recovery(game_dir: &Path) -> Result<AsiInstallState, Launche
 
 struct DeployRollbackGuard {
     dll_path: PathBuf,
-    backup_to_restore: Option<PathBuf>,
     in_memory_backup: Option<Vec<u8>>,
     existed_before: bool,
     armed: bool,
 }
 
 impl DeployRollbackGuard {
-    fn new(
-        dll_path: PathBuf,
-        backup_to_restore: Option<PathBuf>,
-        in_memory_backup: Option<Vec<u8>>,
-        existed_before: bool,
-    ) -> Self {
+    fn new(dll_path: PathBuf, in_memory_backup: Option<Vec<u8>>, existed_before: bool) -> Self {
         Self {
             dll_path,
-            backup_to_restore,
             in_memory_backup,
             existed_before,
             armed: true,
@@ -357,14 +248,6 @@ impl Drop for DeployRollbackGuard {
         }
         if let Some(bytes) = &self.in_memory_backup {
             let _ = write_bytes_atomic(&self.dll_path, bytes, ErrorCode::Win32ApiError);
-            return;
-        }
-        if let Some(bak) = &self.backup_to_restore
-            && bak.is_file()
-            && let Ok(bytes) =
-                win32_raii::read_file_bounded(bak, MAX_ASI_DLL_BYTES, ErrorCode::Win32ApiError)
-        {
-            let _ = write_bytes_atomic(&self.dll_path, &bytes, ErrorCode::Win32ApiError);
             return;
         }
         if !self.existed_before {
@@ -393,11 +276,11 @@ where
     }
 
     validate_asi_pe32_17_exports(bytes)?;
+    reject_asi_reparse_points(game_dir)?;
 
     let current_state = probe_status_for_recovery(game_dir)?;
     let dll_path = version_dll_path(game_dir);
     let existed_before = dll_path.is_file();
-    let mut backup_to_restore = None;
     let mut in_memory_backup = None;
 
     if current_state == AsiInstallState::UnknownExternalVersionDll {
@@ -412,7 +295,7 @@ where
             win32_raii::read_file_bounded(&dll_path, MAX_ASI_DLL_BYTES, ErrorCode::Win32ApiError)?;
         let bak_path = unknown_backup_path(game_dir);
         write_bytes_atomic(&bak_path, &existing_bytes, ErrorCode::ConfigWriteFailed)?;
-        backup_to_restore = Some(bak_path);
+        in_memory_backup = Some(existing_bytes);
     } else if current_state == AsiInstallState::InstalledManaged && existed_before {
         in_memory_backup = Some(win32_raii::read_file_bounded(
             &dll_path,
@@ -421,12 +304,7 @@ where
         )?);
     }
 
-    let mut rollback = DeployRollbackGuard::new(
-        dll_path.clone(),
-        backup_to_restore,
-        in_memory_backup,
-        existed_before,
-    );
+    let mut rollback = DeployRollbackGuard::new(dll_path.clone(), in_memory_backup, existed_before);
     write_bytes_atomic(&dll_path, bytes, ErrorCode::Win32ApiError)?;
 
     let manifest = AsiManifest {
@@ -465,6 +343,7 @@ where
         ));
     }
 
+    reject_asi_reparse_points(game_dir)?;
     let current_state = probe_status_for_recovery(game_dir)?;
     let dll_path = version_dll_path(game_dir);
 
@@ -522,14 +401,21 @@ pub fn set_skip_stock_dialog_in(
     Ok(enabled)
 }
 
+fn get_asi_status_from_settings(
+    game_dir: &Path,
+    settings_path: &Path,
+) -> Result<AsiStatus, LauncherError> {
+    let loaded = settings::load_from_path(settings_path)?;
+    get_asi_status_at(game_dir, loaded.skip_stock_dialog)
+}
+
 #[tauri::command]
 pub async fn get_asi_status(app: tauri::AppHandle) -> Result<AsiStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<crate::AppState>();
         let game_dir = crate::require_pinned_game_dir(&state)?;
         let settings_path = settings::default_settings_path()?;
-        let loaded = settings::load_or_recover_corrupt_from_path(&settings_path)?;
-        get_asi_status_at(&game_dir, loaded.skip_stock_dialog)
+        get_asi_status_from_settings(&game_dir, &settings_path)
     })
     .await
 }
@@ -547,9 +433,10 @@ pub async fn deploy_asi_proxy(
             )
         })?;
         let state = app.state::<crate::AppState>();
+        let _op = state.try_begin_op()?;
         let game_dir = crate::require_pinned_game_dir(&state)?;
         let settings_path = settings::default_settings_path()?;
-        let loaded = settings::load_or_recover_corrupt_from_path(&settings_path)?;
+        let loaded = settings::load_from_path(&settings_path)?;
         let mut status =
             deploy_asi_with_bytes(&game_dir, bytes, replace_existing, is_wrc4_process_running)?;
         status.skip_stock_dialog = loaded.skip_stock_dialog;
@@ -560,11 +447,14 @@ pub async fn deploy_asi_proxy(
 
 #[tauri::command]
 pub async fn set_skip_stock_dialog(
-    _app: tauri::AppHandle,
+    app: tauri::AppHandle,
     enabled: bool,
 ) -> Result<bool, LauncherError> {
     crate::run_blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let _op = state.try_begin_op()?;
         let settings_path = settings::default_settings_path()?;
+        let _settings_guard = state.lock_settings()?;
         set_skip_stock_dialog_in(&settings_path, enabled)
     })
     .await
@@ -577,8 +467,10 @@ pub async fn remove_asi_proxy(
 ) -> Result<AsiStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<crate::AppState>();
+        let _op = state.try_begin_op()?;
         let game_dir = crate::require_pinned_game_dir(&state)?;
         let settings_path = settings::default_settings_path()?;
+        let _settings_guard = state.lock_settings()?;
         remove_asi_proxy_with_settings_at(
             &game_dir,
             &settings_path,
@@ -605,12 +497,18 @@ mod tests {
         dir
     }
 
-    fn build_synthetic_pe32_with_exports(
+    fn build_synthetic_pe32_with_named_exports(
         machine: u16,
         opt_magic: u16,
-        export_count: u32,
+        characteristics: u16,
+        names: &[&str],
     ) -> Vec<u8> {
-        let mut buf = vec![0u8; 0x300];
+        let export_rva = 0x200usize;
+        let names_table_rva = export_rva + 0x28;
+        let strings_start = names_table_rva + names.len() * 4;
+        let strings_len: usize = names.iter().map(|s| s.len() + 1).sum();
+        let sec_raw_size = (strings_start + strings_len - export_rva).max(0x100);
+        let mut buf = vec![0u8; export_rva + sec_raw_size];
         buf[0..2].copy_from_slice(&0x5A4Du16.to_le_bytes());
         buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
         let pe = 0x80usize;
@@ -618,17 +516,47 @@ mod tests {
         buf[pe + 4..pe + 6].copy_from_slice(&machine.to_le_bytes());
         buf[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes());
         buf[pe + 20..pe + 22].copy_from_slice(&0xE0u16.to_le_bytes());
+        buf[pe + 22..pe + 24].copy_from_slice(&characteristics.to_le_bytes());
         let opt = pe + 24;
         buf[opt..opt + 2].copy_from_slice(&opt_magic.to_le_bytes());
         buf[opt + 92..opt + 96].copy_from_slice(&16u32.to_le_bytes());
-        buf[opt + 96..opt + 100].copy_from_slice(&0x200u32.to_le_bytes());
+        buf[opt + 96..opt + 100].copy_from_slice(&(export_rva as u32).to_le_bytes());
         buf[opt + 100..opt + 104].copy_from_slice(&0x28u32.to_le_bytes());
         let sec = opt + 0xE0;
         buf[sec..sec + 5].copy_from_slice(b".text");
-        buf[sec + 8..sec + 12].copy_from_slice(&0x100u32.to_le_bytes());
-        buf[sec + 12..sec + 16].copy_from_slice(&0x200u32.to_le_bytes());
-        buf[sec + 16..sec + 20].copy_from_slice(&0x100u32.to_le_bytes());
-        buf[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        buf[sec + 8..sec + 12].copy_from_slice(&(sec_raw_size as u32).to_le_bytes());
+        buf[sec + 12..sec + 16].copy_from_slice(&(export_rva as u32).to_le_bytes());
+        buf[sec + 16..sec + 20].copy_from_slice(&(sec_raw_size as u32).to_le_bytes());
+        buf[sec + 20..sec + 24].copy_from_slice(&(export_rva as u32).to_le_bytes());
+        let count = names.len() as u32;
+        buf[export_rva + 20..export_rva + 24].copy_from_slice(&count.to_le_bytes());
+        buf[export_rva + 24..export_rva + 28].copy_from_slice(&count.to_le_bytes());
+        buf[export_rva + 32..export_rva + 36]
+            .copy_from_slice(&(names_table_rva as u32).to_le_bytes());
+        let mut cursor = strings_start;
+        for (idx, name) in names.iter().enumerate() {
+            let entry = names_table_rva + idx * 4;
+            buf[entry..entry + 4].copy_from_slice(&(cursor as u32).to_le_bytes());
+            buf[cursor..cursor + name.len()].copy_from_slice(name.as_bytes());
+            buf[cursor + name.len()] = 0;
+            cursor += name.len() + 1;
+        }
+        buf
+    }
+
+    fn build_synthetic_pe32_with_exports(
+        machine: u16,
+        opt_magic: u16,
+        export_count: u32,
+    ) -> Vec<u8> {
+        let count =
+            (export_count as usize).min(crate::pe32_validator::REQUIRED_VERSION_EXPORTS.len());
+        let mut buf = build_synthetic_pe32_with_named_exports(
+            machine,
+            opt_magic,
+            0x2000,
+            &crate::pe32_validator::REQUIRED_VERSION_EXPORTS[..count],
+        );
         buf[0x200 + 20..0x200 + 24].copy_from_slice(&export_count.to_le_bytes());
         buf[0x200 + 24..0x200 + 28].copy_from_slice(&export_count.to_le_bytes());
         buf
@@ -661,6 +589,21 @@ mod tests {
                 .code,
             ErrorCode::ArchiveInvalid
         );
+    }
+
+    #[test]
+    fn get_asi_status_leaves_corrupt_settings_untouched() {
+        let dir = unique_temp_dir("readonly_probe");
+        let settings_path = dir.join("settings.json");
+        std::fs::write(&settings_path, "{corrupt json").expect("write corrupt");
+
+        let err = get_asi_status_from_settings(&dir, &settings_path)
+            .expect_err("read-only probe must fail on corrupt settings without quarantining");
+        assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+        assert!(settings_path.is_file());
+        assert!(!dir.join("settings.json.corrupt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -766,15 +709,16 @@ mod tests {
         // Case 1: new DLL without prior file -> removed on drop
         std::fs::write(&dll, b"new").expect("write new");
         {
-            let _guard = DeployRollbackGuard::new(dll.clone(), None, None, false);
+            let _guard = DeployRollbackGuard::new(dll.clone(), None, false);
         }
         assert!(!dll.exists());
 
-        // Case 2: replaced prior DLL with backup -> restored from backup on drop
+        // Case 2: replaced prior DLL with in-memory backup -> restored from memory on drop
         std::fs::write(&bak, b"original-foreign").expect("write bak");
         std::fs::write(&dll, b"overwritten").expect("write overwritten");
         {
-            let _guard = DeployRollbackGuard::new(dll.clone(), Some(bak.clone()), None, true);
+            let _guard =
+                DeployRollbackGuard::new(dll.clone(), Some(b"original-foreign".to_vec()), true);
         }
         assert_eq!(
             std::fs::read(&dll).expect("read restored"),
@@ -785,12 +729,8 @@ mod tests {
         let _ = std::fs::remove_file(&bak);
         std::fs::write(&dll, b"overwritten-managed").expect("write overwritten managed");
         {
-            let _guard = DeployRollbackGuard::new(
-                dll.clone(),
-                None,
-                Some(b"original-managed".to_vec()),
-                true,
-            );
+            let _guard =
+                DeployRollbackGuard::new(dll.clone(), Some(b"original-managed".to_vec()), true);
         }
         assert_eq!(
             std::fs::read(&dll).expect("read restored managed"),
@@ -930,5 +870,108 @@ mod tests {
             "settings.json must not be created when skip_stock_dialog is already false"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pe32_validator_rejects_wrong_export_names_and_overflow_bounds() {
+        let mut fake_names = crate::pe32_validator::REQUIRED_VERSION_EXPORTS;
+        fake_names[16] = "WrongExportName";
+        let fake_exports =
+            build_synthetic_pe32_with_named_exports(0x014C, 0x010B, 0x2000, &fake_names);
+        assert_eq!(
+            validate_asi_pe32_17_exports(&fake_exports)
+                .expect_err("PE32 without exact 17 version.dll export names must fail")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+
+        let non_dll = build_synthetic_pe32_with_named_exports(
+            0x014C,
+            0x010B,
+            0x0000,
+            &crate::pe32_validator::REQUIRED_VERSION_EXPORTS,
+        );
+        assert_eq!(
+            validate_asi_pe32_17_exports(&non_dll)
+                .expect_err("PE32 without IMAGE_FILE_DLL must fail")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+
+        let mut huge_names = build_synthetic_pe32_with_exports(0x014C, 0x010B, 0x4000_0000);
+        huge_names[0x200 + 32..0x200 + 36].copy_from_slice(&0x240u32.to_le_bytes());
+        assert_eq!(
+            validate_asi_pe32_17_exports(&huge_names)
+                .expect_err("num_names = 0x4000_0000 must fail without allocation")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+
+        let mut raw_ptr_overflow = build_synthetic_pe32_with_exports(0x014C, 0x010B, 17);
+        let sec = 0x80 + 24 + 0xE0;
+        raw_ptr_overflow[sec + 12..sec + 16].copy_from_slice(&0x100u32.to_le_bytes());
+        raw_ptr_overflow[sec + 20..sec + 24].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        assert_eq!(
+            validate_asi_pe32_17_exports(&raw_ptr_overflow)
+                .expect_err("raw_ptr + delta overflow must fail cleanly")
+                .code,
+            ErrorCode::ArchiveInvalid
+        );
+    }
+
+    #[test]
+    fn deploy_rollback_guard_ignores_removed_or_altered_backup_file() {
+        let dir = unique_temp_dir("rollback_mem_only");
+        let dll = dir.join(VERSION_DLL_NAME);
+        let bak = dir
+            .join(LAUNCHER_META_DIR)
+            .join(UNKNOWN_VERSION_BACKUP_NAME);
+        std::fs::create_dir_all(dir.join(LAUNCHER_META_DIR)).expect("mkdir");
+        std::fs::write(&bak, b"original-foreign").expect("write bak");
+        std::fs::write(&dll, b"overwritten").expect("write overwritten");
+        {
+            let _guard =
+                DeployRollbackGuard::new(dll.clone(), Some(b"original-foreign".to_vec()), true);
+            std::fs::write(&bak, b"tampered-on-disk").expect("tamper bak");
+        }
+        assert_eq!(
+            std::fs::read(&dll).expect("read restored"),
+            b"original-foreign"
+        );
+        std::fs::remove_file(&bak).expect("remove bak");
+        std::fs::write(&dll, b"overwritten-2").expect("write overwritten 2");
+        {
+            let _guard =
+                DeployRollbackGuard::new(dll.clone(), Some(b"original-foreign".to_vec()), true);
+        }
+        assert_eq!(
+            std::fs::read(&dll).expect("read restored after remove"),
+            b"original-foreign"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn asi_status_rejects_reparse_point_meta_dir() {
+        let root = unique_temp_dir("asi_reparse");
+        let game_dir = root.join("game");
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&game_dir).expect("mkdir game");
+        std::fs::create_dir_all(&outside).expect("mkdir outside");
+        let link = game_dir.join(LAUNCHER_META_DIR);
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success(), "mklink /J must succeed");
+
+        let err = get_asi_status_at(&game_dir, false)
+            .expect_err("junction _wrc4_launcher must be rejected");
+        assert_eq!(err.code, ErrorCode::Win32ApiError);
+
+        let _ = std::fs::remove_dir(&link);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

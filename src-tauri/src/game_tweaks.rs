@@ -16,13 +16,13 @@ use crate::mix::{
 };
 use crate::settings::{default_settings_path, load_or_recover_corrupt_from_path, save_to_path};
 use crate::staging::{
-    DATA_MIX_RELATIVE_PATH, MixFileSpec, VANILLA_DATA_MIX_SHA256, compute_file_sha256_hex,
-    deploy_staged_file_atomic, ensure_vanilla_backup_for_spec, format_sha256_hex, hard_link_paths,
-    meta_dirs, restore_copy_only_atomic, staged_entry_for_data_mix,
+    DATA_MIX_RELATIVE_PATH, MAX_META_FILE_BYTES, MixFileSpec, StagingTxnRollback,
+    VANILLA_DATA_MIX_SHA256, deploy_staged_file_atomic, ensure_vanilla_backup_for_spec,
+    hard_link_paths, meta_dirs, restore_copy_only_atomic, staged_entry_for_data_mix,
 };
 use crate::win32_raii::{
-    is_wrc4_process_running, read_file_bounded, remove_file_if_exists_clearing_readonly,
-    write_bytes_atomic,
+    compute_file_sha256_hex, format_sha256_hex, is_wrc4_process_running, read_file_bounded,
+    reject_reparse_point, remove_file_if_exists_clearing_readonly, write_bytes_atomic,
 };
 
 pub const TWEAKS_MANIFEST_SCHEMA_VERSION: u32 = 1;
@@ -47,7 +47,7 @@ pub(crate) struct TweaksManifest {
     pub applied_tweaks: GameTweaksConfig,
 }
 
-fn tweaks_paths(game_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+pub(crate) fn tweaks_paths(game_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let meta = game_dir.join(LAUNCHER_META_DIR);
     let composed_path = meta.join(TWEAKS_SUBDIR).join(COMPOSED_DATA_MIX_FILE);
     let manifest_path = meta.join(TWEAKS_MANIFEST_FILE);
@@ -65,17 +65,30 @@ pub(crate) fn load_tweaks_manifest(
     game_dir: &Path,
 ) -> Result<Option<TweaksManifest>, LauncherError> {
     let (_, _, manifest_path) = tweaks_paths(game_dir);
-    let raw = match std::fs::read_to_string(&manifest_path) {
-        Ok(content) => content,
+    reject_reparse_point(&manifest_path, ErrorCode::MixPatchFailed)?;
+    match std::fs::symlink_metadata(&manifest_path) {
+        Ok(_) => {}
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => {
             return Err(LauncherError::new(
                 ErrorCode::MixPatchFailed,
-                "Failed to read tweaks_manifest.json",
+                "Failed to inspect tweaks_manifest.json",
             )
             .with_detail(format!("{}: {err}", manifest_path.display())));
         }
-    };
+    }
+    let bytes = read_file_bounded(
+        &manifest_path,
+        MAX_META_FILE_BYTES,
+        ErrorCode::MixPatchFailed,
+    )?;
+    let raw = String::from_utf8(bytes).map_err(|err| {
+        LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            "tweaks_manifest.json is not valid UTF-8",
+        )
+        .with_detail(format!("{}: {err}", manifest_path.display()))
+    })?;
 
     let manifest: TweaksManifest = serde_json::from_str(&raw).map_err(|err| {
         LauncherError::new(
@@ -425,10 +438,15 @@ where
     L: FnOnce(&Path, &Path) -> std::io::Result<()>,
 {
     let (_, composed_path, manifest_path) = tweaks_paths(game_dir);
-    let composed_sha256 = sha256_bytes_hex(composed_bytes);
-    write_bytes_atomic(&composed_path, composed_bytes, ErrorCode::StagingIoFailed)?;
-
     let target = game_dir.join(DATA_MIX_RELATIVE_PATH);
+    let composed_sha256 = sha256_bytes_hex(composed_bytes);
+
+    let mut txn = StagingTxnRollback::new();
+    txn.snapshot(&composed_path)?;
+    txn.snapshot(&target)?;
+    txn.snapshot(&manifest_path)?;
+
+    write_bytes_atomic(&composed_path, composed_bytes, ErrorCode::StagingIoFailed)?;
     let deploy_mode = deploy_staged_file_atomic(&composed_path, &target, link_fn)?;
 
     let manifest = TweaksManifest {
@@ -440,6 +458,7 @@ where
         applied_tweaks: tweaks.clone(),
     };
     save_tweaks_manifest(&manifest_path, &manifest)?;
+    txn.commit();
     Ok(deploy_mode)
 }
 
@@ -505,8 +524,14 @@ where
     let staged_entry = staged_entry_for_data_mix(game_dir)?;
 
     if tweaks.is_vanilla() {
+        let mut txn = StagingTxnRollback::new();
+        txn.snapshot(&target)?;
+        txn.snapshot(&composed_path)?;
+        txn.snapshot(&manifest_path)?;
+
         if let Some(entry) = staged_entry {
             let staging_file = staging_dir.join(&entry.relative_path);
+            reject_reparse_point(&staging_file, ErrorCode::StagingIoFailed)?;
             if !staging_file.is_file() {
                 return Err(LauncherError::new(
                     ErrorCode::StagingIoFailed,
@@ -514,11 +539,25 @@ where
                 )
                 .with_detail(staging_file.display().to_string()));
             }
+            let staging_hash = compute_file_sha256_hex(&staging_file, ErrorCode::StagingIoFailed)?;
+            if !staging_hash.eq_ignore_ascii_case(&entry.deployed_sha256) {
+                return Err(LauncherError::new(
+                    ErrorCode::StagingConflict,
+                    "Staged Data.mix failed SHA-256 verification against staging manifest",
+                )
+                .with_detail(format!(
+                    "{}: expected {}, found {staging_hash}",
+                    staging_file.display(),
+                    entry.deployed_sha256
+                )));
+            }
             let _ = deploy_staged_file_atomic(&staging_file, &target, link_fn)?;
         } else {
             let backup_path = backup_dir.join(format!("{DATA_MIX_RELATIVE_PATH}.vanilla"));
-            if backup_path.exists() {
-                let backup_hash = compute_file_sha256_hex(&backup_path)?;
+            reject_reparse_point(&backup_path, ErrorCode::StagingIoFailed)?;
+            if std::fs::symlink_metadata(&backup_path).is_ok() {
+                let backup_hash =
+                    compute_file_sha256_hex(&backup_path, ErrorCode::StagingIoFailed)?;
                 if backup_hash != vanilla_sha256 {
                     return Err(LauncherError::new(
                         ErrorCode::StagingVanillaMismatch,
@@ -530,8 +569,8 @@ where
                     )));
                 }
                 restore_copy_only_atomic(&backup_path, &target, vanilla_sha256)?;
-            } else if target.exists() {
-                let live_hash = compute_file_sha256_hex(&target)?;
+            } else if std::fs::symlink_metadata(&target).is_ok() {
+                let live_hash = compute_file_sha256_hex(&target, ErrorCode::StagingIoFailed)?;
                 if live_hash != vanilla_sha256 {
                     return Err(LauncherError::new(
                         ErrorCode::StagingVanillaMismatch,
@@ -549,12 +588,14 @@ where
 
         remove_file_if_exists_clearing_readonly(&composed_path, ErrorCode::StagingIoFailed)?;
         remove_file_if_exists_clearing_readonly(&manifest_path, ErrorCode::StagingIoFailed)?;
+        txn.commit();
         return Ok(());
     }
 
     let backup_path = ensure_vanilla_backup_for_spec(game_dir, data_mix_spec(vanilla_sha256))?;
     let (base_source, base_path, base_sha256) = if let Some(entry) = staged_entry {
         let staging_file = staging_dir.join(&entry.relative_path);
+        reject_reparse_point(&staging_file, ErrorCode::StagingIoFailed)?;
         if !staging_file.is_file() {
             return Err(LauncherError::new(
                 ErrorCode::StagingIoFailed,
@@ -575,11 +616,23 @@ where
         )
     };
 
+    reject_reparse_point(&base_path, ErrorCode::MixPatchFailed)?;
     let base_bytes = read_file_bounded(
         &base_path,
         MAX_MIX_ARCHIVE_BYTES as u64,
         ErrorCode::MixPatchFailed,
     )?;
+    let actual_base_sha256 = sha256_bytes_hex(&base_bytes);
+    if !actual_base_sha256.eq_ignore_ascii_case(&base_sha256) {
+        return Err(LauncherError::new(
+            ErrorCode::HashMismatch,
+            "Base Data.mix failed SHA-256 verification before applying Game Tweaks",
+        )
+        .with_detail(format!(
+            "{}: expected {base_sha256}, found {actual_base_sha256}",
+            base_path.display()
+        )));
+    }
     let composed_bytes = compose_data_mix_bytes(&base_bytes, tweaks)?;
     let _ = deploy_composed_bytes_inner(
         game_dir,
@@ -604,7 +657,10 @@ pub(crate) fn get_game_tweaks_status_with(
     let vanilla_backup_exists = backup_path.is_file();
     let target = game_dir.join(DATA_MIX_RELATIVE_PATH);
     let live_sha256 = if target.is_file() {
-        Some(compute_file_sha256_hex(&target)?)
+        Some(compute_file_sha256_hex(
+            &target,
+            ErrorCode::StagingIoFailed,
+        )?)
     } else {
         None
     };
@@ -769,6 +825,16 @@ pub async fn get_game_tweaks_status(
     .await
 }
 
+fn resolve_settings_path_logged() -> Option<PathBuf> {
+    match default_settings_path() {
+        Ok(path) => Some(path),
+        Err(err) => {
+            eprintln!("Warning: failed to resolve settings.json path: {err}");
+            None
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn apply_game_tweaks(
     app: tauri::AppHandle,
@@ -776,16 +842,24 @@ pub async fn apply_game_tweaks(
 ) -> Result<GameTweaksStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let game_dir = crate::require_pinned_game_dir(&state)?;
-        let settings_path = default_settings_path().ok();
-        apply_game_tweaks_with(
+        let settings_path = resolve_settings_path_logged();
+        let status = apply_game_tweaks_with(
             &game_dir,
             &tweaks,
             VANILLA_DATA_MIX_SHA256,
-            settings_path.as_deref(),
+            None,
             is_wrc4_process_running,
             hard_link_paths,
-        )
+        )?;
+        match state.lock_settings() {
+            Ok(_settings_guard) => {
+                persist_last_game_tweaks_nonfatal(settings_path.as_deref(), &tweaks);
+            }
+            Err(err) => eprintln!("Warning: failed to lock settings for lastGameTweaks: {err}"),
+        }
+        Ok(status)
     })
     .await
 }
@@ -794,15 +868,26 @@ pub async fn apply_game_tweaks(
 pub async fn reset_game_tweaks(app: tauri::AppHandle) -> Result<GameTweaksStatus, LauncherError> {
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let game_dir = crate::require_pinned_game_dir(&state)?;
-        let settings_path = default_settings_path().ok();
-        reset_game_tweaks_with(
+        let settings_path = resolve_settings_path_logged();
+        let status = reset_game_tweaks_with(
             &game_dir,
             VANILLA_DATA_MIX_SHA256,
-            settings_path.as_deref(),
+            None,
             is_wrc4_process_running,
             hard_link_paths,
-        )
+        )?;
+        match state.lock_settings() {
+            Ok(_settings_guard) => {
+                persist_last_game_tweaks_nonfatal(
+                    settings_path.as_deref(),
+                    &GameTweaksConfig::default(),
+                );
+            }
+            Err(err) => eprintln!("Warning: failed to lock settings for lastGameTweaks: {err}"),
+        }
+        Ok(status)
     })
     .await
 }
@@ -1285,7 +1370,9 @@ mod tests {
         let bad_mod_path = guard.path().join("bad_mod.mix");
         fs::write(&bad_mod_path, synthetic_data_mix_bytes(Some("9.9"), false))
             .expect("write bad mod");
-        let pre_fail_live = compute_file_sha256_hex(&game_dir.join("Data.mix")).expect("live sha");
+        let pre_fail_live =
+            compute_file_sha256_hex(&game_dir.join("Data.mix"), ErrorCode::StagingIoFailed)
+                .expect("live sha");
         let err = stage_mod_file_with(
             &game_dir,
             "Data.mix",
@@ -1297,7 +1384,8 @@ mod tests {
         .expect_err("incompatible mod must abort");
         assert_eq!(err.code, ErrorCode::MixPatchFailed);
         assert_eq!(
-            compute_file_sha256_hex(&game_dir.join("Data.mix")).expect("live sha unchanged"),
+            compute_file_sha256_hex(&game_dir.join("Data.mix"), ErrorCode::StagingIoFailed)
+                .expect("live sha unchanged"),
             pre_fail_live
         );
 
@@ -1454,5 +1542,172 @@ mod tests {
         let patched = compose_data_mix_bytes(&raw, &all_tweaks).expect("compose all tweaks");
         let patched_arch = parse_mix(&patched).expect("re-parse patched");
         verify_post_patch_invariants(&patched_arch).expect("invariants");
+    }
+
+    #[test]
+    fn h7_reconcile_rejects_tampered_staged_data_mix() {
+        let guard = TempDirGuard::new("h7_tampered_staging");
+        let game_dir = guard.path().join("WRC 4");
+        fs::create_dir_all(&game_dir).expect("mkdir");
+        fs::write(game_dir.join("MIXFILES.LST"), "@Data.mix\r\n").expect("lst");
+
+        let vanilla = synthetic_data_mix_bytes(None, true);
+        let vanilla_sha: &'static str = Box::leak(sha256_bytes_hex(&vanilla).into_boxed_str());
+        fs::write(game_dir.join("Data.mix"), &vanilla).expect("write vanilla");
+
+        let catalog = [MixFileSpec {
+            relative_path: DATA_MIX_RELATIVE_PATH,
+            vanilla_sha256: vanilla_sha,
+        }];
+        let mod_path = guard.path().join("mod.mix");
+        fs::write(&mod_path, synthetic_data_mix_bytes(Some("1.5"), true)).expect("write mod");
+
+        stage_mod_file_with(
+            &game_dir,
+            "Data.mix",
+            mod_path.to_str().expect("str"),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("stage mod");
+
+        let staged_file = game_dir
+            .join(LAUNCHER_META_DIR)
+            .join("staging")
+            .join("Data.mix");
+        fs::write(&staged_file, synthetic_data_mix_bytes(Some("9.9"), true)).expect("tamper");
+
+        let err_vanilla = reconcile_data_mix_with(
+            &game_dir,
+            &GameTweaksConfig::default(),
+            vanilla_sha,
+            hard_link_paths,
+        )
+        .expect_err("tampered staging Data.mix must fail on reset");
+        assert!(
+            matches!(
+                err_vanilla.code,
+                ErrorCode::StagingConflict | ErrorCode::HashMismatch
+            ),
+            "unexpected code: {:?}",
+            err_vanilla.code
+        );
+
+        let err_tweaked = reconcile_data_mix_with(
+            &game_dir,
+            &GameTweaksConfig {
+                skip_intro: true,
+                ..GameTweaksConfig::default()
+            },
+            vanilla_sha,
+            hard_link_paths,
+        )
+        .expect_err("tampered staging Data.mix must fail on tweak compose");
+        assert!(
+            matches!(
+                err_tweaked.code,
+                ErrorCode::StagingConflict | ErrorCode::HashMismatch
+            ),
+            "unexpected code: {:?}",
+            err_tweaked.code
+        );
+
+        // Tampered vanilla backup with no staging entry fails both reset and compose paths.
+        fs::remove_file(
+            game_dir
+                .join(LAUNCHER_META_DIR)
+                .join("staging_manifest.json"),
+        )
+        .expect("remove staging manifest");
+        let backup_path = game_dir
+            .join(LAUNCHER_META_DIR)
+            .join("vanilla_backup")
+            .join("Data.mix.vanilla");
+        fs::write(&backup_path, b"corrupt-vanilla-backup").expect("tamper backup");
+        let err_bak_reset = reconcile_data_mix_with(
+            &game_dir,
+            &GameTweaksConfig::default(),
+            vanilla_sha,
+            hard_link_paths,
+        )
+        .expect_err("tampered backup must fail reset");
+        assert_eq!(err_bak_reset.code, ErrorCode::StagingVanillaMismatch);
+        let err_bak_tweak = reconcile_data_mix_with(
+            &game_dir,
+            &GameTweaksConfig {
+                skip_intro: true,
+                ..GameTweaksConfig::default()
+            },
+            vanilla_sha,
+            hard_link_paths,
+        )
+        .expect_err("tampered backup must fail tweak compose");
+        assert_eq!(err_bak_tweak.code, ErrorCode::StagingVanillaMismatch);
+
+        // Oversized tweaks_manifest.json (> 1 MiB) is rejected by read_file_bounded.
+        let big = vec![b' '; (1024 * 1024) + 16];
+        fs::write(
+            game_dir.join(LAUNCHER_META_DIR).join(TWEAKS_MANIFEST_FILE),
+            big,
+        )
+        .expect("write oversized tweaks_manifest");
+        let err_big =
+            load_tweaks_manifest(&game_dir).expect_err("oversized tweaks_manifest must fail");
+        assert_eq!(err_big.code, ErrorCode::MixPatchFailed);
+    }
+
+    #[test]
+    fn h8_deploy_composed_failure_rolls_back_composed_file_and_manifest() {
+        let guard = TempDirGuard::new("h8_deploy_rollback");
+        let game_dir = guard.path().join("WRC 4");
+        fs::create_dir_all(&game_dir).expect("mkdir");
+        fs::write(game_dir.join("MIXFILES.LST"), "@Data.mix\r\n").expect("lst");
+
+        let vanilla = synthetic_data_mix_bytes(None, true);
+        let vanilla_sha: &'static str = Box::leak(sha256_bytes_hex(&vanilla).into_boxed_str());
+        fs::write(game_dir.join("Data.mix"), &vanilla).expect("write vanilla");
+
+        let tweaks_v1 = GameTweaksConfig {
+            skip_intro: true,
+            ..GameTweaksConfig::default()
+        };
+        apply_game_tweaks_with(
+            &game_dir,
+            &tweaks_v1,
+            vanilla_sha,
+            None,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("apply v1");
+
+        let (_, composed_path, manifest_path) = tweaks_paths(&game_dir);
+        let prior_composed = fs::read(&composed_path).expect("read prior composed");
+        let prior_manifest = fs::read(&manifest_path).expect("read prior manifest");
+        let prior_live = fs::read(game_dir.join("Data.mix")).expect("read prior live");
+
+        let tweaks_v2 = GameTweaksConfig {
+            clean_car: true,
+            ..GameTweaksConfig::default()
+        };
+        let err = reconcile_data_mix_with(&game_dir, &tweaks_v2, vanilla_sha, |_, _| {
+            Err(std::io::Error::from_raw_os_error(5))
+        })
+        .expect_err("link failure must abort");
+        assert_eq!(err.code, ErrorCode::StagingIoFailed);
+
+        assert_eq!(
+            fs::read(&composed_path).expect("composed restored"),
+            prior_composed
+        );
+        assert_eq!(
+            fs::read(&manifest_path).expect("manifest restored"),
+            prior_manifest
+        );
+        assert_eq!(
+            fs::read(game_dir.join("Data.mix")).expect("live restored"),
+            prior_live
+        );
     }
 }

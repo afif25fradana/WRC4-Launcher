@@ -1,17 +1,15 @@
 use std::ffi::{OsStr, OsString, c_void};
-use std::fs::OpenOptions;
-use std::io::Write;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use tauri::Manager;
 use windows::Win32::Foundation::{
-    E_ACCESSDENIED, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, HWND, VARIANT_TRUE, WAIT_OBJECT_0,
+    E_ACCESSDENIED, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, HWND,
+    VARIANT_TRUE, WAIT_OBJECT_0,
 };
 use windows::Win32::NetworkManagement::WindowsFirewall::{
-    INetFwPolicy2, INetFwRule, NET_FW_ACTION_BLOCK, NET_FW_PROFILE2_ALL, NET_FW_RULE_DIR_OUT,
-    NetFwPolicy2, NetFwRule,
+    INetFwPolicy2, INetFwRule, NET_FW_ACTION_BLOCK, NET_FW_PROFILE2_ALL, NET_FW_PROFILE2_DOMAIN,
+    NET_FW_PROFILE2_PRIVATE, NET_FW_PROFILE2_PUBLIC, NET_FW_RULE_DIR_OUT, NetFwPolicy2, NetFwRule,
 };
 use windows::Win32::System::Com::{
     BIND_OPTS, BIND_OPTS3, CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance, CoGetObject,
@@ -24,11 +22,17 @@ use windows::core::{BSTR, HRESULT, PCWSTR, w};
 use crate::AppState;
 use crate::dto::{FirewallState, FirewallStatus};
 use crate::error::{ErrorCode, LauncherError};
-use crate::win32_raii::{OwnedHandle, TempFileGuard, run_on_sta_thread, to_wide_null};
+use crate::win32_raii::{OwnedHandle, run_on_sta_thread, to_wide_null};
 
 pub const FIREWALL_RULE_NAME: &str = "WRC4-Launcher Outbound Block (WRC4.exe)";
 
-static NETSH_SCRIPT_COUNTER: AtomicU64 = AtomicU64::new(0);
+const REQUIRED_PROFILES_MASK: i32 =
+    NET_FW_PROFILE2_DOMAIN.0 | NET_FW_PROFILE2_PRIVATE.0 | NET_FW_PROFILE2_PUBLIC.0;
+const MAX_DUP_REMOVALS: usize = 16;
+
+fn rule_covers_all_profiles(profiles: i32) -> bool {
+    (profiles & REQUIRED_PROFILES_MASK) == REQUIRED_PROFILES_MASK
+}
 
 fn normalize_win_path_components(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
@@ -186,6 +190,11 @@ fn query_firewall_status_com(
             .with_detail(err.to_string())
     })?;
     // SAFETY: `rule` is a valid `INetFwRule` COM interface.
+    let profiles = unsafe { rule.Profiles() }.map_err(|err| {
+        LauncherError::new(ErrorCode::Win32ApiError, "Failed to read rule Profiles")
+            .with_detail(err.to_string())
+    })?;
+    // SAFETY: `rule` is a valid `INetFwRule` COM interface.
     let app_name = unsafe { rule.ApplicationName() }.map_err(|err| {
         LauncherError::new(
             ErrorCode::Win32ApiError,
@@ -198,6 +207,7 @@ fn query_firewall_status_com(
     if enabled == VARIANT_TRUE
         && action == NET_FW_ACTION_BLOCK
         && direction == NET_FW_RULE_DIR_OUT
+        && rule_covers_all_profiles(profiles)
         && firewall_rule_matches_exe(Some(app_name_str.as_str()), expected_game_dir)
     {
         Ok(FirewallStatus {
@@ -237,6 +247,25 @@ fn rule_exists_com() -> Result<bool, LauncherError> {
     }
 }
 
+fn remove_all_matching_rules_with<Rm, Check>(
+    mut remove_once: Rm,
+    mut item_exists: Check,
+) -> Result<(), windows::core::Error>
+where
+    Rm: FnMut() -> Result<(), windows::core::Error>,
+    Check: FnMut() -> Result<bool, windows::core::Error>,
+{
+    for _ in 0..MAX_DUP_REMOVALS {
+        remove_once()?;
+        if !item_exists()? {
+            return Ok(());
+        }
+    }
+    Err(windows::core::Error::from_hresult(
+        ERROR_ALREADY_EXISTS.to_hresult(),
+    ))
+}
+
 fn apply_via_com_moniker(hwnd: HWND, exe_str: Option<&str>) -> Result<(), windows::core::Error> {
     let mut bo = BIND_OPTS3::default();
     bo.Base.Base.cbStruct = std::mem::size_of::<BIND_OPTS3>() as u32;
@@ -254,8 +283,24 @@ fn apply_via_com_moniker(hwnd: HWND, exe_str: Option<&str>) -> Result<(), window
     // SAFETY: `policy` is a valid elevated `INetFwPolicy2` COM interface.
     let rules = unsafe { policy.Rules() }?;
     let bstr_name = BSTR::from(FIREWALL_RULE_NAME);
-    // SAFETY: `rules` is a valid elevated `INetFwRules` COM interface; `bstr_name` is a valid BSTR.
-    unsafe { rules.Remove(&bstr_name) }?;
+    remove_all_matching_rules_with(
+        || {
+            // SAFETY: `rules` is a valid elevated `INetFwRules` COM interface; `bstr_name` is a valid BSTR.
+            match unsafe { rules.Remove(&bstr_name) } {
+                Ok(()) => Ok(()),
+                Err(err) if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(()),
+                Err(err) => Err(err),
+            }
+        },
+        || {
+            // SAFETY: `rules` is a valid elevated `INetFwRules` COM interface; `bstr_name` is a valid BSTR.
+            match unsafe { rules.Item(&bstr_name) } {
+                Ok(_) => Ok(true),
+                Err(err) if err.code() == ERROR_FILE_NOT_FOUND.to_hresult() => Ok(false),
+                Err(err) => Err(err),
+            }
+        },
+    )?;
 
     if let Some(exe) = exe_str {
         // SAFETY: Instantiating `NetFwRule` in STA.
@@ -368,40 +413,6 @@ fn run_elevated_netsh(hwnd: HWND, netsh_path: &Path, args: &str) -> Result<u32, 
     Ok(exit_code)
 }
 
-fn create_netsh_script_guard(contents: &str) -> Result<(TempFileGuard, String), LauncherError> {
-    let seq = NETSH_SCRIPT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let script_path =
-        std::env::temp_dir().join(format!("wrc4_netsh_{}_{seq}.txt", std::process::id()));
-    let raw = script_path.to_string_lossy().into_owned();
-    if raw.contains('"') || raw.chars().any(char::is_control) {
-        return Err(LauncherError::new(
-            ErrorCode::FirewallUpdateFailed,
-            "Temporary netsh script path contains disallowed characters",
-        ));
-    }
-
-    let guard = TempFileGuard::new(script_path.clone());
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&script_path)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        return Err(LauncherError::new(
-            ErrorCode::FirewallUpdateFailed,
-            "Failed to write temporary netsh script",
-        )
-        .with_detail(err.to_string()));
-    }
-
-    Ok((guard, raw))
-}
-
 fn apply_via_netsh_fallback_with_ops<R, N>(
     hwnd: HWND,
     exe_str: Option<&str>,
@@ -415,29 +426,32 @@ where
     let delete_line = format!(r#"advfirewall firewall delete rule name="{FIREWALL_RULE_NAME}""#);
 
     let Some(exe) = exe_str else {
-        let (_guard, script_str) = create_netsh_script_guard(&format!("{delete_line}\r\n"))?;
-        let args = format!(r#"-f "{script_str}""#);
-        let code = run_netsh(hwnd, &args)?;
+        let code = run_netsh(hwnd, &delete_line)?;
         return validate_netsh_delete_exit_code(code);
     };
 
     let add_line = format!(
         r#"advfirewall firewall add rule name="{FIREWALL_RULE_NAME}" dir=out action=block program="{exe}" profile=any enable=yes"#
     );
+    // netsh requires filtering flags (dir=out) before the `new` keyword.
+    let set_line = format!(
+        r#"advfirewall firewall set rule name="{FIREWALL_RULE_NAME}" dir=out new program="{exe}" action=block enable=yes profile=any"#
+    );
 
     match rule_exists() {
         Ok(false) => {
-            let (_guard, script_str) = create_netsh_script_guard(&format!("{add_line}\r\n"))?;
-            let args = format!(r#"-f "{script_str}""#);
-            let code = run_netsh(hwnd, &args)?;
+            let code = run_netsh(hwnd, &add_line)?;
             validate_netsh_add_exit_code(code)
         }
         Ok(true) => {
-            let (_guard, script_str) =
-                create_netsh_script_guard(&format!("{delete_line}\r\n{add_line}\r\n"))?;
-            let args = format!(r#"-f "{script_str}""#);
-            let code = run_netsh(hwnd, &args)?;
-            validate_netsh_add_exit_code(code)
+            let set_code = run_netsh(hwnd, &set_line)?;
+            if set_code == 0 {
+                return Ok(());
+            }
+            let delete_code = run_netsh(hwnd, &delete_line)?;
+            validate_netsh_delete_exit_code(delete_code)?;
+            let add_code = run_netsh(hwnd, &add_line)?;
+            validate_netsh_add_exit_code(add_code)
         }
         Err(_) => {
             let delete_code = run_netsh(hwnd, &delete_line)?;
@@ -453,13 +467,18 @@ pub async fn apply_firewall_rules(
     app: tauri::AppHandle,
     enable: bool,
 ) -> Result<FirewallStatus, LauncherError> {
-    let raw_hwnd: isize = app
-        .get_webview_window("main")
-        .and_then(|w| w.hwnd().ok())
-        .map(|h| h.0 as isize)
-        .unwrap_or(0);
+    let raw_hwnd: isize = match app.get_webview_window("main").and_then(|w| w.hwnd().ok()) {
+        Some(h) => h.0 as isize,
+        None => {
+            eprintln!(
+                "Firewall UAC prompt proceeding without parent HWND (main window unavailable)"
+            );
+            0
+        }
+    };
     crate::run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         apply_firewall_rules_with(raw_hwnd, &state, enable)
     })
     .await
@@ -486,7 +505,11 @@ where
                 "UAC elevation cancelled by user",
             ));
         }
-        Err(_) => {
+        Err(err) => {
+            eprintln!(
+                "COM firewall update failed (HRESULT 0x{:08X}); falling back to netsh",
+                err.code().0 as u32
+            );
             apply_via_netsh_fallback_with_ops(hwnd, exe_str, rule_exists, run_netsh)?;
         }
     }
@@ -667,7 +690,7 @@ mod tests {
     }
 
     #[test]
-    fn apply_firewall_rules_with_ops_covers_com_cancel_and_netsh_script_paths() {
+    fn apply_firewall_rules_with_ops_covers_com_cancel_and_netsh_direct_paths() {
         let state = AppState::new();
         state
             .set_game_dir(PathBuf::from(r"C:\Games\WRC 4"))
@@ -689,8 +712,8 @@ mod tests {
         .expect_err("COM cancel must propagate");
         assert_eq!(cancel_err.code, ErrorCode::FirewallElevationCancelled);
 
-        // COM failure + rule_exists=Ok(false) -> single netsh -f script with add only
-        let mut captured_scripts = Vec::new();
+        // COM failure + rule_exists=Ok(false) -> single direct add
+        let mut add_args = Vec::new();
         let status = apply_firewall_rules_with_ops(
             0,
             &state,
@@ -698,24 +721,18 @@ mod tests {
             |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
             || Ok(false),
             |_, args| {
-                let script_path = args
-                    .strip_prefix("-f \"")
-                    .and_then(|s| s.strip_suffix('"'))
-                    .expect("-f quoted script");
-                let bytes = std::fs::read(script_path).expect("read netsh script");
-                assert!(!bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "must not have BOM");
-                captured_scripts.push(String::from_utf8(bytes).expect("utf8 script"));
+                add_args.push(args.to_string());
                 Ok(0)
             },
         )
         .expect("netsh add succeeds");
         assert_eq!(status.state, FirewallState::Enabled);
-        assert_eq!(captured_scripts.len(), 1);
-        assert!(captured_scripts[0].contains("add rule"));
-        assert!(!captured_scripts[0].contains("delete rule"));
+        assert_eq!(add_args.len(), 1);
+        assert!(add_args[0].contains("add rule"));
+        assert!(!add_args[0].contains("delete rule"));
 
-        // COM failure + rule_exists=Ok(true) -> single netsh -f script with delete + add
-        let mut captured_both = Vec::new();
+        // COM failure + rule_exists=Ok(true) -> single direct set rule (exit 0)
+        let mut set_args = Vec::new();
         apply_firewall_rules_with_ops(
             0,
             &state,
@@ -723,18 +740,13 @@ mod tests {
             |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
             || Ok(true),
             |_, args| {
-                let script_path = args
-                    .strip_prefix("-f \"")
-                    .and_then(|s| s.strip_suffix('"'))
-                    .expect("-f quoted script");
-                captured_both.push(std::fs::read_to_string(script_path).expect("read script"));
+                set_args.push(args.to_string());
                 Ok(0)
             },
         )
-        .expect("netsh delete+add succeeds");
-        assert_eq!(captured_both.len(), 1);
-        assert!(captured_both[0].contains("delete rule"));
-        assert!(captured_both[0].contains("add rule"));
+        .expect("netsh set succeeds");
+        assert_eq!(set_args.len(), 1);
+        assert!(set_args[0].contains("set rule"));
 
         // COM failure + rule_exists=Err -> two-step fallback (delete 0|1 then add 0)
         let mut two_step_args = Vec::new();
@@ -754,9 +766,9 @@ mod tests {
         assert!(two_step_args[0].contains("delete rule"));
         assert!(two_step_args[1].contains("add rule"));
 
-        // enable = false without pinned game_dir succeeds via netsh delete-only script
+        // enable = false without pinned game_dir succeeds via direct delete
         let unpinned = AppState::new();
-        let mut disable_scripts = Vec::new();
+        let mut disable_args = Vec::new();
         let disabled = apply_firewall_rules_with_ops(
             0,
             &unpinned,
@@ -764,18 +776,170 @@ mod tests {
             |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
             || unreachable!("rule_exists not needed when disabling"),
             |_, args| {
-                let script_path = args
-                    .strip_prefix("-f \"")
-                    .and_then(|s| s.strip_suffix('"'))
-                    .expect("-f quoted script");
-                disable_scripts.push(std::fs::read_to_string(script_path).expect("read script"));
+                disable_args.push(args.to_string());
                 Ok(1)
             },
         )
         .expect("disable succeeds without pinned game_dir");
         assert_eq!(disabled.state, FirewallState::Disabled);
-        assert_eq!(disable_scripts.len(), 1);
-        assert!(disable_scripts[0].contains("delete rule"));
-        assert!(!disable_scripts[0].contains("add rule"));
+        assert_eq!(disable_args.len(), 1);
+        assert!(disable_args[0].contains("delete rule"));
+        assert!(!disable_args[0].contains("add rule"));
+    }
+
+    #[test]
+    fn rule_covers_all_profiles_requires_domain_private_and_public() {
+        assert!(rule_covers_all_profiles(0x7));
+        assert!(rule_covers_all_profiles(NET_FW_PROFILE2_ALL.0));
+        for partial in [0, 0x1, 0x2, 0x3, 0x4, 0x5, 0x6] {
+            assert!(
+                !rule_covers_all_profiles(partial),
+                "profiles mask 0x{partial:x} must not satisfy all profiles"
+            );
+        }
+    }
+
+    #[test]
+    fn remove_all_matching_rules_with_removes_duplicates_and_fails_closed_at_limit() {
+        use std::cell::Cell;
+
+        let remaining = Cell::new(0usize);
+        let mut removals = 0usize;
+        remove_all_matching_rules_with(
+            || {
+                removals += 1;
+                remaining.set(remaining.get().saturating_sub(1));
+                Ok(())
+            },
+            || Ok(remaining.get() > 0),
+        )
+        .expect("zero rules succeeds in 1 pass");
+        assert_eq!(removals, 1);
+
+        let remaining = Cell::new(3usize);
+        let mut removals = 0usize;
+        remove_all_matching_rules_with(
+            || {
+                removals += 1;
+                remaining.set(remaining.get().saturating_sub(1));
+                Ok(())
+            },
+            || Ok(remaining.get() > 0),
+        )
+        .expect("3 duplicate rules removed");
+        assert_eq!(removals, 3);
+
+        let mut removals = 0usize;
+        let err = remove_all_matching_rules_with(
+            || {
+                removals += 1;
+                Ok(())
+            },
+            || Ok(true),
+        )
+        .expect_err("persistent duplicate beyond MAX_DUP_REMOVALS must fail closed");
+        assert_eq!(removals, MAX_DUP_REMOVALS);
+        assert_eq!(err.code(), ERROR_ALREADY_EXISTS.to_hresult());
+    }
+
+    #[test]
+    fn netsh_fallback_uses_direct_utf16_args_set_rule_and_no_temp_script() {
+        let state = AppState::new();
+        let non_ascii_game_dir = PathBuf::from(r"C:\Games\WRC4 — 日本語");
+        state
+            .set_game_dir(non_ascii_game_dir.clone())
+            .expect("pin non-ascii game dir");
+        let expected_exe = non_ascii_game_dir.join("WRC4.exe");
+        let expected_exe_str = expected_exe.to_string_lossy().into_owned();
+
+        // Ok(false) -> single direct add (no -f script), non-ASCII verbatim
+        let mut add_calls = Vec::new();
+        apply_firewall_rules_with_ops(
+            0,
+            &state,
+            true,
+            |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
+            || Ok(false),
+            |_, args| {
+                add_calls.push(args.to_string());
+                Ok(0)
+            },
+        )
+        .expect("direct add succeeds");
+        assert_eq!(add_calls.len(), 1);
+        assert!(
+            !add_calls[0].contains("-f "),
+            "must not use temp script: {}",
+            add_calls[0]
+        );
+        assert!(add_calls[0].contains("add rule"));
+        assert!(add_calls[0].contains(&expected_exe_str));
+
+        // Ok(true) + set exit 0 -> single set rule with dir=out BEFORE new
+        let mut set_calls = Vec::new();
+        apply_firewall_rules_with_ops(
+            0,
+            &state,
+            true,
+            |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
+            || Ok(true),
+            |_, args| {
+                set_calls.push(args.to_string());
+                Ok(0)
+            },
+        )
+        .expect("direct set succeeds");
+        assert_eq!(set_calls.len(), 1);
+        assert!(!set_calls[0].contains("-f "));
+        assert!(set_calls[0].contains("set rule"));
+        let dir_pos = set_calls[0].find("dir=out").expect("dir=out required");
+        let new_pos = set_calls[0].find(" new ").expect("new keyword required");
+        assert!(
+            dir_pos < new_pos,
+            "dir=out must appear before new in: {}",
+            set_calls[0]
+        );
+        assert!(set_calls[0].contains(&expected_exe_str));
+
+        // Ok(true) + set exit != 0 -> fail closed to delete (0|1) + add (0)
+        let mut fallback_calls = Vec::new();
+        apply_firewall_rules_with_ops(
+            0,
+            &state,
+            true,
+            |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
+            || Ok(true),
+            |_, args| {
+                fallback_calls.push(args.to_string());
+                match fallback_calls.len() {
+                    1 => Ok(1), // set fails
+                    2 => Ok(1), // delete accepts 0 or 1
+                    _ => Ok(0), // add requires 0
+                }
+            },
+        )
+        .expect("set failure falls back to delete+add");
+        assert_eq!(fallback_calls.len(), 3);
+        assert!(fallback_calls[0].contains("set rule"));
+        assert!(fallback_calls[1].contains("delete rule"));
+        assert!(fallback_calls[2].contains("add rule"));
+
+        // None (disable) -> single direct delete (no -f script)
+        let mut del_calls = Vec::new();
+        apply_firewall_rules_with_ops(
+            0,
+            &AppState::new(),
+            false,
+            |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
+            || unreachable!("rule_exists unused on disable"),
+            |_, args| {
+                del_calls.push(args.to_string());
+                Ok(1)
+            },
+        )
+        .expect("direct delete succeeds");
+        assert_eq!(del_calls.len(), 1);
+        assert!(!del_calls[0].contains("-f "));
+        assert!(del_calls[0].contains("delete rule"));
     }
 }
