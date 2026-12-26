@@ -1,4 +1,4 @@
-import { DEFAULT_WRC4_CONFIG, cloneData } from "../core/constants.ts";
+import { DEFAULT_WRC4_CONFIG } from "../core/constants.ts";
 import {
   hasAnyBusyOperation,
   isEnvFailed,
@@ -163,6 +163,25 @@ export function renderConfigView(): void {
   renderConfigTuningAdvisory();
 
   const anyBusy = hasAnyBusyOperation(state);
+  for (const input of [
+    dom.cfgReadOnly,
+    dom.cfgWidth,
+    dom.cfgHeight,
+    dom.cfgRefreshRate,
+    dom.cfgVideoDevice,
+    dom.cfgMultisample,
+    dom.cfgLanguageId,
+    dom.cfgWideScreen,
+    dom.cfgWindowed,
+    dom.cfgTripleMonitor,
+    dom.cfgVSync,
+    dom.cfgAudioDevice,
+    dom.cfgVoices,
+    dom.cfgSpeakers,
+    dom.cfgMute,
+  ]) {
+    input.disabled = anyBusy;
+  }
   dom.btnSaveConfig.disabled = anyBusy;
   setButtonText(dom.btnSaveConfig, state.busy.configSave ? "Saving Config.ini..." : "Save Config.ini");
   dom.btnResetConfig.disabled = anyBusy;
@@ -213,13 +232,14 @@ export async function handleSaveConfig(event?: Event): Promise<void> {
     return;
   }
 
-  state.configDraft = cloneData(validation.config);
+  const configToSave = structuredClone(validation.config);
+  state.configDraft = structuredClone(configToSave);
   state.busy.configSave = true;
   emitChange();
 
   try {
-    const result = await api.writeConfigIni(state.configDraft, state.configReadOnlyDraft);
-    state.config = cloneData(state.configDraft);
+    const result = await api.writeConfigIni(configToSave, state.configReadOnlyDraft);
+    state.config = structuredClone(configToSave);
     state.lastConfigSave = result;
     state.errors.config = null;
     if (state.env) {
@@ -260,7 +280,10 @@ export async function handleSaveConfig(event?: Event): Promise<void> {
 }
 
 export function handleDiscardConfig(): void {
-  state.configDraft = cloneData(state.config || DEFAULT_WRC4_CONFIG);
+  if (hasAnyBusyOperation(state)) {
+    return;
+  }
+  state.configDraft = structuredClone(state.config || DEFAULT_WRC4_CONFIG);
   state.configReadOnlyDraft = Boolean(state.env && state.env.configIsReadOnly);
   state.notices.config = {
     tone: "info",

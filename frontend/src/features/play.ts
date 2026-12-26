@@ -1,11 +1,11 @@
 import {
-  countActiveGameTweaks,
   getRendererUiState,
   hasAnyBusyOperation,
   isConfigDirty,
   isDxvkFpsDirty,
   isEnvFailed,
 } from "../core/domain.ts";
+import { countActiveGameTweaks } from "../core/format.ts";
 import { getDom } from "../dom/cache.ts";
 import {
   el,
@@ -142,6 +142,7 @@ export function renderPlayView(): void {
     strip.hidden = false;
     strip.className = "setup-strip amber";
     const btn = el("button", "btn btn-secondary", "Open Video & Audio");
+    btn.type = "button";
     btn.addEventListener("click", () => navigateToVideoSection("video-renderer-section"));
     strip.replaceChildren(
       el(
@@ -156,6 +157,7 @@ export function renderPlayView(): void {
     strip.hidden = false;
     strip.className = "setup-strip amber";
     const btn = el("button", "btn btn-secondary", "Manage in Video & Audio");
+    btn.type = "button";
     btn.addEventListener("click", () => navigateToVideoSection("video-renderer-section"));
     strip.replaceChildren(
       el(

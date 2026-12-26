@@ -2,9 +2,8 @@ import {
   DEFAULT_DXVK_SETTINGS,
   DEFAULT_GAME_TWEAKS,
   DEFAULT_WRC4_CONFIG,
-  cloneData,
 } from "../core/constants.ts";
-import { isDxvkWrapper } from "../core/domain.ts";
+import { isDxvkWrapper } from "../core/format.ts";
 import type {
   AppErrors,
   AppNotices,
@@ -47,11 +46,11 @@ export function createInitialState(): AppState {
     activeView: "play",
     env: null,
     config: null,
-    configDraft: cloneData(DEFAULT_WRC4_CONFIG),
+    configDraft: structuredClone(DEFAULT_WRC4_CONFIG),
     configReadOnlyDraft: false,
     lastConfigSave: null,
     graphics: null,
-    dxvkDraft: cloneData(DEFAULT_DXVK_SETTINGS),
+    dxvkDraft: structuredClone(DEFAULT_DXVK_SETTINGS),
     selectedDxvkVersion: "V2_7_1",
     playRendererIntent: null,
     dgVoodooDllPath: "",
@@ -63,7 +62,7 @@ export function createInitialState(): AppState {
     postLaunchBehavior: "KeepOpen",
     saveSnapshots: null,
     gameTweaks: null,
-    gameTweaksDraft: cloneData(DEFAULT_GAME_TWEAKS),
+    gameTweaksDraft: structuredClone(DEFAULT_GAME_TWEAKS),
     errors: createEmptyErrors(),
     affinityMode: "Default",
     affinityUserSelected: false,
@@ -125,9 +124,9 @@ export function applyGraphicsProbeResult(gfxStatus: GraphicsStatus): void {
   state.graphics = gfxStatus;
   state.playRendererIntent = null;
   if (gfxStatus.dxvkConfig) {
-    state.dxvkDraft = cloneData(gfxStatus.dxvkConfig);
+    state.dxvkDraft = structuredClone(gfxStatus.dxvkConfig);
   } else {
-    state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
+    state.dxvkDraft = structuredClone(DEFAULT_DXVK_SETTINGS);
   }
   if (isDxvkWrapper(gfxStatus.activeWrapper)) {
     state.selectedDxvkVersion = gfxStatus.activeWrapper.Dxvk.version;

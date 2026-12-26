@@ -244,6 +244,7 @@ export function openConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
       dom.dialogBullets.hidden = true;
       dom.dialogBullets.replaceChildren();
     }
+    dialog.setAttribute("aria-describedby", bullets.length > 0 ? "dialog-desc dialog-bullets" : "dialog-desc");
 
     setButtonText(dom.dialogCancelBtn, options.cancelLabel || "Cancel");
     setButtonText(dom.dialogConfirmBtn, options.confirmLabel || "Confirm");

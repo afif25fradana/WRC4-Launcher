@@ -1,6 +1,6 @@
-import { countActiveGameTweaks, hasAnyBusyOperation, isEnvFailed } from "../core/domain.ts";
+import { hasAnyBusyOperation, isEnvFailed } from "../core/domain.ts";
 import { normalizeError } from "../core/errors.ts";
-import { getMixTargetDescription, isTrackTarget } from "../core/format.ts";
+import { countActiveGameTweaks, getMixTargetDescription, isTrackTarget } from "../core/format.ts";
 import { getDom } from "../dom/cache.ts";
 import {
   createPill,
@@ -295,7 +295,7 @@ export function handleStagingError(err: ErrorPayload, actionLabel: string): void
     revealNoticeSlot(dom.stagingNoticeSlot);
     return;
   }
-  if (err.code === "STAGING_CONFLICT" && /WRC4\.exe/i.test(err.message)) {
+  if (err.code === "GAME_RUNNING") {
     state.notices.staging = {
       tone: "warn",
       title: "WRC4.exe is running",

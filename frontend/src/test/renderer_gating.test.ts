@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import indexHtml from "../../index.html?raw";
-import { DEFAULT_DXVK_SETTINGS, cloneData } from "../core/constants.ts";
+import { DEFAULT_DXVK_SETTINGS } from "../core/constants.ts";
 import { getRendererUiState } from "../core/domain.ts";
 import { cacheDom, getDom } from "../dom/cache.ts";
 import { renderPlayView } from "../features/play.ts";
@@ -38,7 +38,7 @@ function makeGraphics(overrides?: Partial<GraphicsStatus>): GraphicsStatus {
     recommendedDxvk: "V3_2",
     activeWrapper: "None",
     steamOverlayWarning: false,
-    dxvkConfig: cloneData(DEFAULT_DXVK_SETTINGS),
+    dxvkConfig: structuredClone(DEFAULT_DXVK_SETTINGS),
     gpus: [],
     selectedGpu: null,
     dxvkHud: "Off",

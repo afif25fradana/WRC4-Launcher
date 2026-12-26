@@ -79,7 +79,3 @@ export const MIX_TARGET_LABELS: Readonly<Record<string, string>> = Object.freeze
 });
 
 export const U32_MAX = 4294967295;
-
-export function cloneData<T>(value: T): T {
-  return structuredClone(value);
-}

@@ -158,15 +158,16 @@ export function renderCpuSection(): void {
 
   const isHybrid = Boolean(cpu && cpu.isHybrid);
   const hardCapOk = Boolean(cpu && cpu.isHybrid && cpu.hardCapSupported);
+  const anyBusy = hasAnyBusyOperation(state);
 
   for (const radio of dom.affinityRadios) {
     radio.checked = radio.value === state.affinityMode;
     if (radio.value === "Default") {
-      radio.disabled = false;
+      radio.disabled = anyBusy;
     } else if (radio.value === "SoftPCores") {
-      radio.disabled = !isHybrid;
+      radio.disabled = anyBusy || !isHybrid;
     } else if (radio.value === "HardPCoresCap") {
-      radio.disabled = !hardCapOk;
+      radio.disabled = anyBusy || !hardCapOk;
     }
   }
 
@@ -427,13 +428,6 @@ export async function handleFirewallToggle(enable: boolean): Promise<void> {
         title: "UAC cancelled",
         text: "UAC prompt was cancelled. Firewall rules were not changed.",
         detail: null,
-      };
-    } else if (err.code === "FIREWALL_ACCESS_DENIED") {
-      state.notices.firewall = {
-        tone: "warn",
-        title: "Elevation denied",
-        text: "Administrator permission is required to modify Windows Firewall rules.",
-        detail: err.detail || err.message,
       };
     } else {
       state.notices.firewall = {
@@ -830,6 +824,7 @@ export async function handleLaunchWrc4(): Promise<void> {
   emitChange();
 
   let launchSucceeded = false;
+  let keepBusyForClose = false;
   try {
     const result = await api.launchWrc4(state.affinityMode);
     state.launchResult = result;
@@ -837,6 +832,33 @@ export async function handleLaunchWrc4(): Promise<void> {
       state.env.steamRunning = true;
     }
     launchSucceeded = true;
+
+    if (launchSucceeded && state.postLaunchBehavior !== "KeepOpen") {
+      try {
+        await api.applyPostLaunchBehavior();
+        if (state.postLaunchBehavior === "Close") {
+          keepBusyForClose = true;
+          emitChange();
+        }
+      } catch (rawErr) {
+        const err = normalizeError(rawErr);
+        state.notices.postLaunch = {
+          tone: "warn",
+          title: "Post-launch window action failed (" + err.code + ")",
+          text: err.message,
+          detail: err.detail,
+        };
+        if (state.activeView !== "system") {
+          const pidPrefix = state.launchResult ? "Launched PID " + state.launchResult.pid + ". " : "";
+          state.notices.launch = {
+            tone: "warn",
+            code: err.code,
+            text: pidPrefix + "Post-launch window action failed (" + err.code + "): " + err.message,
+            detail: err.detail,
+          };
+        }
+      }
+    }
   } catch (rawErr) {
     const err = normalizeError(rawErr);
     state.launchResult = null;
@@ -849,30 +871,8 @@ export async function handleLaunchWrc4(): Promise<void> {
       detail: err.detail,
     };
   } finally {
-    state.busy.launch = false;
-    emitChange();
-  }
-
-  if (launchSucceeded && state.postLaunchBehavior !== "KeepOpen") {
-    try {
-      await api.applyPostLaunchBehavior();
-    } catch (rawErr) {
-      const err = normalizeError(rawErr);
-      state.notices.postLaunch = {
-        tone: "warn",
-        title: "Post-launch window action failed (" + err.code + ")",
-        text: err.message,
-        detail: err.detail,
-      };
-      if (state.activeView !== "system") {
-        const pidPrefix = state.launchResult ? "Launched PID " + state.launchResult.pid + ". " : "";
-        state.notices.launch = {
-          tone: "warn",
-          code: err.code,
-          text: pidPrefix + "Post-launch window action failed (" + err.code + "): " + err.message,
-          detail: err.detail,
-        };
-      }
+    if (!keepBusyForClose) {
+      state.busy.launch = false;
       emitChange();
     }
   }

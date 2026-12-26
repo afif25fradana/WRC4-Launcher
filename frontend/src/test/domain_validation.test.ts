@@ -3,7 +3,6 @@ import {
   DEFAULT_DXVK_SETTINGS,
   DEFAULT_WRC4_CONFIG,
   U32_MAX,
-  cloneData,
 } from "../core/constants.ts";
 import {
   isConfigDirty,
@@ -62,7 +61,7 @@ function makeGraphics(overrides?: Partial<GraphicsStatus>): GraphicsStatus {
     recommendedDxvk: "V3_2",
     activeWrapper: { Dxvk: { version: "V3_2" } },
     steamOverlayWarning: false,
-    dxvkConfig: cloneData(DEFAULT_DXVK_SETTINGS),
+    dxvkConfig: structuredClone(DEFAULT_DXVK_SETTINGS),
     gpus: [],
     selectedGpu: null,
     dxvkHud: "Off",
@@ -72,8 +71,8 @@ function makeGraphics(overrides?: Partial<GraphicsStatus>): GraphicsStatus {
 
 describe("isConfigDirty", () => {
   it("detects diffs across config fields and configReadOnlyDraft vs baseline", () => {
-    state.config = cloneData(DEFAULT_WRC4_CONFIG);
-    state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+    state.config = structuredClone(DEFAULT_WRC4_CONFIG);
+    state.configDraft = structuredClone(DEFAULT_WRC4_CONFIG);
     state.env = {
       gameDir: "C:\\WRC4",
       gameDirSource: "Manual",
@@ -105,7 +104,7 @@ describe("isConfigDirty", () => {
 
   it("compares against DEFAULT_WRC4_CONFIG when state.config is null", () => {
     state.config = null;
-    state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+    state.configDraft = structuredClone(DEFAULT_WRC4_CONFIG);
     expect(isConfigDirty(state)).toBe(false);
 
     state.configDraft.vSync = true;

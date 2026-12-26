@@ -218,6 +218,13 @@ fn mutate_render_pipeline(
     doc: &mut BmlDocument,
     tweaks: &GameTweaksConfig,
 ) -> Result<(), LauncherError> {
+    if tweaks.disable_motion_blur && !tweaks.disable_bloom {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            "Cannot disable MotionBlur without also disabling Bloom",
+        ));
+    }
+
     let mut race_drops: Vec<&'static str> = Vec::new();
     if tweaks.disable_bloom {
         race_drops.push("Bloom");
@@ -390,6 +397,7 @@ pub(crate) fn compose_data_mix_bytes(
     base_bytes: &[u8],
     tweaks: &GameTweaksConfig,
 ) -> Result<Vec<u8>, LauncherError> {
+    let tweaks = tweaks.clone().normalized();
     let mut archive = parse_mix(base_bytes)?;
 
     if tweaks.skip_intro {
@@ -405,7 +413,7 @@ pub(crate) fn compose_data_mix_bytes(
         || tweaks.shadow_quality == ShadowQualityPreset::Off;
     if needs_pipeline_patch {
         patch_bml_entry(&mut archive, BML_RENDERPIPELINE, |doc| {
-            mutate_render_pipeline(doc, tweaks)
+            mutate_render_pipeline(doc, &tweaks)
         })?;
     }
 
@@ -518,6 +526,7 @@ pub(crate) fn reconcile_data_mix_with<L>(
 where
     L: FnOnce(&Path, &Path) -> std::io::Result<()>,
 {
+    let tweaks = tweaks.clone().normalized();
     let (_, staging_dir, backup_dir, _) = meta_dirs(game_dir);
     let (_, composed_path, manifest_path) = tweaks_paths(game_dir);
     let target = game_dir.join(DATA_MIX_RELATIVE_PATH);
@@ -633,13 +642,13 @@ where
             base_path.display()
         )));
     }
-    let composed_bytes = compose_data_mix_bytes(&base_bytes, tweaks)?;
+    let composed_bytes = compose_data_mix_bytes(&base_bytes, &tweaks)?;
     let _ = deploy_composed_bytes_inner(
         game_dir,
         &composed_bytes,
         base_source,
         &base_sha256,
-        tweaks,
+        &tweaks,
         link_fn,
     )?;
     Ok(())
@@ -782,9 +791,10 @@ where
         ));
     }
 
+    let tweaks = tweaks.clone().normalized();
     let game_dir = crate::validate_absolute_local_dir(&game_dir.to_string_lossy())?;
-    reconcile_data_mix_with(&game_dir, tweaks, vanilla_sha256, link_fn)?;
-    persist_last_game_tweaks_nonfatal(settings_path, tweaks);
+    reconcile_data_mix_with(&game_dir, &tweaks, vanilla_sha256, link_fn)?;
+    persist_last_game_tweaks_nonfatal(settings_path, &tweaks);
     get_game_tweaks_status_with(&game_dir, vanilla_sha256)
 }
 
@@ -841,6 +851,7 @@ pub async fn apply_game_tweaks(
     tweaks: GameTweaksConfig,
 ) -> Result<GameTweaksStatus, LauncherError> {
     crate::run_blocking(move || {
+        let tweaks = tweaks.normalized();
         let state = app.state::<AppState>();
         let _op = state.try_begin_op()?;
         let game_dir = crate::require_pinned_game_dir(&state)?;
@@ -1709,5 +1720,114 @@ mod tests {
             fs::read(game_dir.join("Data.mix")).expect("live restored"),
             prior_live
         );
+    }
+
+    #[test]
+    fn compose_motion_blur_normalizes_and_enforces_bloom() {
+        let base = synthetic_data_mix_bytes(None, true);
+        let unnormalized = GameTweaksConfig {
+            disable_motion_blur: true,
+            disable_bloom: false,
+            ..GameTweaksConfig::default()
+        };
+
+        let composed = compose_data_mix_bytes(&base, &unnormalized).expect("compose motion blur");
+        let arch = parse_mix(&composed).expect("parse composed");
+        let rp = find_bml_entry(&arch, BML_RENDERPIPELINE).expect("rp");
+        let race = rp
+            .root
+            .children
+            .iter()
+            .find(|c| c.get_attr("Type") == Some("Race"))
+            .expect("Race scene");
+        let race_names: Vec<&str> = race
+            .children
+            .iter()
+            .filter_map(|c| c.get_attr("Name"))
+            .collect();
+        assert!(!race_names.contains(&"MotionBlur"));
+        assert!(!race_names.contains(&"Bloom"));
+        assert!(race_names.contains(&"OpaqueStaticSection"));
+        assert!(race_names.contains(&"DOF"));
+    }
+
+    #[test]
+    fn mutate_render_pipeline_rejects_unnormalized_motion_blur_without_bloom() {
+        let base = synthetic_data_mix_bytes(None, true);
+        let arch = parse_mix(&base).expect("parse base");
+        let mut rp = find_bml_entry(&arch, BML_RENDERPIPELINE).expect("rp");
+        let unnormalized = GameTweaksConfig {
+            disable_motion_blur: true,
+            disable_bloom: false,
+            ..GameTweaksConfig::default()
+        };
+
+        let err = mutate_render_pipeline(&mut rp, &unnormalized)
+            .expect_err("unnormalized motion blur without bloom must be rejected");
+        assert_eq!(err.code, ErrorCode::MixPatchFailed);
+    }
+
+    #[test]
+    fn apply_game_tweaks_normalizes_manifest_and_preserves_disk_truth_on_legacy_read() {
+        let guard = TempDirGuard::new("motion_blur_coupling");
+        let game_dir = guard.path().join("WRC 4");
+        fs::create_dir_all(&game_dir).expect("mkdir");
+        fs::write(game_dir.join("MIXFILES.LST"), "@Data.mix\r\n").expect("lst");
+
+        let vanilla = synthetic_data_mix_bytes(None, true);
+        let vanilla_sha: &'static str = Box::leak(sha256_bytes_hex(&vanilla).into_boxed_str());
+        fs::write(game_dir.join("Data.mix"), &vanilla).expect("write vanilla");
+        let settings_path = guard.path().join("settings.json");
+
+        let unnormalized = GameTweaksConfig {
+            disable_motion_blur: true,
+            disable_bloom: false,
+            ..GameTweaksConfig::default()
+        };
+        let status = apply_game_tweaks_with(
+            &game_dir,
+            &unnormalized,
+            vanilla_sha,
+            Some(&settings_path),
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("apply unnormalized motion blur");
+        assert!(status.applied_tweaks.disable_motion_blur);
+        assert!(status.applied_tweaks.disable_bloom);
+
+        let manifest = load_tweaks_manifest(&game_dir)
+            .expect("load manifest")
+            .expect("manifest exists");
+        assert!(manifest.applied_tweaks.disable_motion_blur);
+        assert!(manifest.applied_tweaks.disable_bloom);
+
+        let saved_settings =
+            crate::settings::load_from_path(&settings_path).expect("load persisted settings");
+        assert!(saved_settings.last_game_tweaks.disable_motion_blur);
+        assert!(saved_settings.last_game_tweaks.disable_bloom);
+
+        // Simulate a legacy v0.3.0 manifest on disk with disableMotionBlur=true, disableBloom=false.
+        let (_, _, manifest_path) = tweaks_paths(&game_dir);
+        let legacy_manifest = TweaksManifest {
+            applied_tweaks: GameTweaksConfig {
+                disable_motion_blur: true,
+                disable_bloom: false,
+                ..GameTweaksConfig::default()
+            },
+            ..manifest
+        };
+        save_tweaks_manifest(&manifest_path, &legacy_manifest).expect("write legacy manifest");
+
+        let read_manifest = load_tweaks_manifest(&game_dir)
+            .expect("read legacy manifest")
+            .expect("manifest present");
+        assert!(read_manifest.applied_tweaks.disable_motion_blur);
+        assert!(!read_manifest.applied_tweaks.disable_bloom);
+
+        let legacy_status =
+            get_game_tweaks_status_with(&game_dir, vanilla_sha).expect("get legacy status");
+        assert!(legacy_status.applied_tweaks.disable_motion_blur);
+        assert!(!legacy_status.applied_tweaks.disable_bloom);
     }
 }

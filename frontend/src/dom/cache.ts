@@ -153,6 +153,7 @@ export interface DomRefs {
   tweakNoWaterDrops: HTMLInputElement;
   tweakCleanCar: HTMLInputElement;
   tweakNoBloom: HTMLInputElement;
+  tweakNoBloomHint: HTMLElement;
   tweakNoDof: HTMLInputElement;
   tweakNoMotionBlur: HTMLInputElement;
   tweakNoLensFlare: HTMLInputElement;
@@ -398,6 +399,7 @@ export function cacheDom(): DomRefs {
     tweakNoWaterDrops: mustGet("tweak-no-waterdrops", HTMLInputElement),
     tweakCleanCar: mustGet("tweak-clean-car", HTMLInputElement),
     tweakNoBloom: mustGet("tweak-no-bloom", HTMLInputElement),
+    tweakNoBloomHint: mustGetElement("tweak-no-bloom-hint"),
     tweakNoDof: mustGet("tweak-no-dof", HTMLInputElement),
     tweakNoMotionBlur: mustGet("tweak-no-motion-blur", HTMLInputElement),
     tweakNoLensFlare: mustGet("tweak-no-lens-flare", HTMLInputElement),

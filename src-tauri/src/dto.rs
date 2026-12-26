@@ -128,7 +128,6 @@ pub struct SelectedGpu {
 #[serde(rename_all = "camelCase")]
 pub struct VulkanGpuInfo {
     pub device_name: String,
-    pub device_type: u32,
     pub api_version: String,
     pub device_uuid: Option<String>,
     pub is_discrete: bool,
@@ -303,6 +302,13 @@ pub struct GameTweaksConfig {
 }
 
 impl GameTweaksConfig {
+    pub fn normalized(mut self) -> Self {
+        if self.disable_motion_blur {
+            self.disable_bloom = true;
+        }
+        self
+    }
+
     pub fn is_vanilla(&self) -> bool {
         !self.skip_intro
             && !self.disable_bloom

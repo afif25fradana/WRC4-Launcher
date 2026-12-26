@@ -99,7 +99,7 @@ pub fn load_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
         return Ok(LauncherSettings::default());
     };
 
-    let parsed: LauncherSettings = serde_json::from_str(&raw).map_err(|err| {
+    let mut parsed: LauncherSettings = serde_json::from_str(&raw).map_err(|err| {
         LauncherError::new(
             ErrorCode::ConfigParseFailed,
             "Failed to parse settings.json",
@@ -117,6 +117,7 @@ pub fn load_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
         ));
     }
 
+    parsed.last_game_tweaks = parsed.last_game_tweaks.normalized();
     Ok(parsed)
 }
 
@@ -125,8 +126,9 @@ pub fn load_or_recover_corrupt_from_path(path: &Path) -> Result<LauncherSettings
         return Ok(LauncherSettings::default());
     };
 
-    if let Ok(parsed) = serde_json::from_str::<LauncherSettings>(&raw) {
+    if let Ok(mut parsed) = serde_json::from_str::<LauncherSettings>(&raw) {
         if parsed.schema_version == SETTINGS_SCHEMA_VERSION {
+            parsed.last_game_tweaks = parsed.last_game_tweaks.normalized();
             return Ok(parsed);
         }
         if parsed.schema_version > SETTINGS_SCHEMA_VERSION {
@@ -189,7 +191,9 @@ pub fn save_to_path(path: &Path, settings: &LauncherSettings) -> Result<(), Laun
         ));
     }
 
-    let serialized = serde_json::to_string_pretty(settings).map_err(|err| {
+    let mut normalized = settings.clone();
+    normalized.last_game_tweaks = normalized.last_game_tweaks.normalized();
+    let serialized = serde_json::to_string_pretty(&normalized).map_err(|err| {
         LauncherError::new(
             ErrorCode::ConfigWriteFailed,
             "Failed to serialize settings.json",
@@ -531,6 +535,47 @@ mod tests {
             recover_err.message
         );
         assert!(!dir.join("settings.json.corrupt").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_normalizes_legacy_motion_blur_without_bloom() {
+        let dir = unique_temp_dir("legacy_motion_blur");
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "schemaVersion": 1,
+                "lastGameTweaks": {
+                    "disableMotionBlur": true,
+                    "disableBloom": false
+                }
+            }"#,
+        )
+        .expect("write legacy settings");
+
+        let loaded = load_from_path(&path).expect("load_from_path");
+        assert!(loaded.last_game_tweaks.disable_motion_blur);
+        assert!(loaded.last_game_tweaks.disable_bloom);
+
+        let recovered = load_or_recover_corrupt_from_path(&path).expect("load_or_recover");
+        assert!(recovered.last_game_tweaks.disable_motion_blur);
+        assert!(recovered.last_game_tweaks.disable_bloom);
+
+        let save_path = dir.join("saved.json");
+        let unnormalized = LauncherSettings {
+            last_game_tweaks: GameTweaksConfig {
+                disable_motion_blur: true,
+                disable_bloom: false,
+                ..GameTweaksConfig::default()
+            },
+            ..LauncherSettings::default()
+        };
+        save_to_path(&save_path, &unnormalized).expect("save_to_path");
+        let raw_saved = std::fs::read_to_string(&save_path).expect("read saved");
+        assert!(raw_saved.contains("\"disableMotionBlur\": true"));
+        assert!(raw_saved.contains("\"disableBloom\": true"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

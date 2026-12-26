@@ -19,8 +19,6 @@ export type ErrorCode =
   | "ARCHIVE_INVALID"
   | "WRAPPER_CONFLICT"
   | "VULKAN_UNAVAILABLE"
-  | "VULKAN_PROBE_FAILED"
-  | "FIREWALL_ACCESS_DENIED"
   | "FIREWALL_ELEVATION_CANCELLED"
   | "FIREWALL_UPDATE_FAILED"
   | "STEAM_NOT_RUNNING"
@@ -116,7 +114,6 @@ export interface SelectedGpu {
 
 export interface VulkanGpuInfo {
   deviceName: string;
-  deviceType: number;
   apiVersion: string;
   deviceUuid: string | null;
   isDiscrete: boolean;

@@ -2,9 +2,9 @@ import {
   DEFAULT_DXVK_SETTINGS,
   DEFAULT_GAME_TWEAKS,
   DEFAULT_WRC4_CONFIG,
-  cloneData,
 } from "../core/constants.ts";
-import { isGameTweaksDirty, normalizeGameTweaksConfig } from "../core/domain.ts";
+import { isGameTweaksDirty } from "../core/domain.ts";
+import { normalizeGameTweaksConfig } from "../core/format.ts";
 import { normalizeError } from "../core/errors.ts";
 import { api } from "../ipc/client.ts";
 import { applyCpuTopologyResult, applyGraphicsProbeResult, state } from "../state/store.ts";
@@ -155,7 +155,7 @@ export async function hydrateProbes(options: HydrateProbesOptions): Promise<void
   if (includeConfigAndCpu) {
     if (cfgRes.status === "fulfilled" && cfgRes.value) {
       state.config = cfgRes.value;
-      state.configDraft = cloneData(cfgRes.value);
+      state.configDraft = structuredClone(cfgRes.value);
       state.errors.config = null;
       if (clearConfigNoticeOnSuccess) {
         state.notices.config = null;
@@ -164,7 +164,7 @@ export async function hydrateProbes(options: HydrateProbesOptions): Promise<void
       const err = normalizeError(cfgRes.reason);
       if (err.code === "CONFIG_NOT_FOUND") {
         state.config = null;
-        state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+        state.configDraft = structuredClone(DEFAULT_WRC4_CONFIG);
         state.errors.config = null;
         state.notices.config = {
           tone: "info",
@@ -174,7 +174,7 @@ export async function hydrateProbes(options: HydrateProbesOptions): Promise<void
         };
       } else {
         state.config = null;
-        state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+        state.configDraft = structuredClone(DEFAULT_WRC4_CONFIG);
         state.errors.config = err;
         state.notices.config = {
           tone: "err",
@@ -241,7 +241,7 @@ export async function hydrateProbes(options: HydrateProbesOptions): Promise<void
       const err = normalizeError(gfxRes.reason);
       if (resetGameSlicesOnReject) {
         state.graphics = null;
-        state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
+        state.dxvkDraft = structuredClone(DEFAULT_DXVK_SETTINGS);
         state.selectedDxvkVersion = "V2_7_1";
         formSyncHooks.syncDxvkForm();
       }
@@ -297,7 +297,7 @@ export async function hydrateProbes(options: HydrateProbesOptions): Promise<void
       const err = normalizeError(twkRes.reason);
       if (resetGameSlicesOnReject) {
         state.gameTweaks = null;
-        state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
+        state.gameTweaksDraft = structuredClone(DEFAULT_GAME_TWEAKS);
         formSyncHooks.syncGameTweaksForm();
       }
       state.errors.gameTweaks = err;

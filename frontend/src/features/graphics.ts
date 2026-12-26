@@ -1,4 +1,3 @@
-import { cloneData } from "../core/constants.ts";
 import {
   findMatchingGpuIndex,
   getRendererUiState,
@@ -328,7 +327,7 @@ export async function handleInstallDxvk(): Promise<void> {
   const returnFocusTarget: FocusTarget = fromPlayStrip
     ? () => resolvePlayRendererFocus(triggerEl)
     : triggerEl;
-  state.dxvkDraft = cloneData(validation.settings);
+  state.dxvkDraft = structuredClone(validation.settings);
   const version = state.selectedDxvkVersion;
   const incomingLabel = version === "V3_2" ? "DXVK v3.2" : "DXVK v2.7.1";
 
@@ -431,14 +430,14 @@ export async function handleSaveDxvkConf(): Promise<void> {
     return;
   }
 
-  state.dxvkDraft = cloneData(validation.settings);
+  state.dxvkDraft = structuredClone(validation.settings);
   state.busy.dxvkConfSave = true;
   emitChange();
 
   try {
     await api.saveDxvkConfig(state.dxvkDraft);
     if (state.graphics) {
-      state.graphics.dxvkConfig = cloneData(state.dxvkDraft);
+      state.graphics.dxvkConfig = structuredClone(state.dxvkDraft);
     }
     state.notices.graphics = {
       tone: "ok",

@@ -27,6 +27,7 @@ if (typeof Element.prototype.scrollIntoView !== "function") {
 }
 
 beforeEach(() => {
+  vi.clearAllMocks();
   document.body.replaceChildren();
   resetState();
 });

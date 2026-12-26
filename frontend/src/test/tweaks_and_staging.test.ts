@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 import indexHtml from "../../index.html?raw";
-import { DEFAULT_GAME_TWEAKS, cloneData } from "../core/constants.ts";
-import {
-  areGameTweaksEqual,
-  countActiveGameTweaks,
-  normalizeGameTweaksConfig,
-} from "../core/domain.ts";
+import { DEFAULT_GAME_TWEAKS } from "../core/constants.ts";
+import { areGameTweaksEqual, isGameTweaksDirty } from "../core/domain.ts";
+import { countActiveGameTweaks, normalizeGameTweaksConfig } from "../core/format.ts";
 import { cacheDom, getDom } from "../dom/cache.ts";
 import { renderStagingView } from "../features/mods.ts";
 import { renderPlayView } from "../features/play.ts";
@@ -38,7 +35,7 @@ function makeEnv(): EnvironmentStatus {
 
 function makeTweaksStatus(overrides?: Partial<GameTweaksStatus>): GameTweaksStatus {
   return {
-    appliedTweaks: cloneData(DEFAULT_GAME_TWEAKS),
+    appliedTweaks: structuredClone(DEFAULT_GAME_TWEAKS),
     hasActiveTweaks: false,
     baseSource: "Vanilla",
     liveState: "Vanilla",
@@ -120,7 +117,7 @@ describe("renderGameTweaksView and play tweaks summary", () => {
       hasActiveTweaks: false,
       shaDataMixWarning: true,
     });
-    state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
+    state.gameTweaksDraft = structuredClone(DEFAULT_GAME_TWEAKS);
 
     renderGameTweaksView();
     renderPlayView();
@@ -151,7 +148,7 @@ describe("renderGameTweaksView and play tweaks summary", () => {
         expectedSha256: "ffff0000eeee1111dddd2222cccc3333",
         shaDataMixWarning: true,
       });
-      state.gameTweaksDraft = cloneData(state.gameTweaks.appliedTweaks);
+      state.gameTweaksDraft = structuredClone(state.gameTweaks.appliedTweaks);
 
       renderGameTweaksView();
       expect(dom.tweaksDriftBanner.hidden).toBe(false);
@@ -172,7 +169,7 @@ describe("renderGameTweaksView and play tweaks summary", () => {
       appliedTweaks: { ...DEFAULT_GAME_TWEAKS, cleanCar: true, shadowQuality: "High" },
       shaDataMixWarning: true,
     });
-    state.gameTweaksDraft = cloneData(state.gameTweaks.appliedTweaks);
+    state.gameTweaksDraft = structuredClone(state.gameTweaks.appliedTweaks);
 
     renderGameTweaksView();
     expect(dom.tweaksModAdvisory.hidden).toBe(false);
@@ -181,6 +178,60 @@ describe("renderGameTweaksView and play tweaks summary", () => {
     );
     expect(dom.tweaksShaBanner.hidden).toBe(false);
     expect(dom.btnResetTweaks.disabled).toBe(false);
+  });
+
+  it("couples disableMotionBlur with disableBloom in normalization, count, UI lock/hint, and legacy dirty detection", () => {
+    const normalized = normalizeGameTweaksConfig({
+      disableMotionBlur: true,
+      disableBloom: false,
+    });
+    expect(normalized.disableMotionBlur).toBe(true);
+    expect(normalized.disableBloom).toBe(true);
+    expect(countActiveGameTweaks({ disableMotionBlur: true, disableBloom: false })).toBe(2);
+
+    mountIndexHtml();
+    const dom = getDom();
+    const motionBlurHint = document.getElementById("tweak-no-motion-blur-hint");
+    expect(motionBlurHint?.textContent).toBe(
+      "Removes speed motion blur; also disables bloom to prevent pitch-black stage lighting."
+    );
+
+    state.env = makeEnv();
+    const legacyApplied = {
+      ...DEFAULT_GAME_TWEAKS,
+      disableMotionBlur: true,
+      disableBloom: false,
+    };
+    state.gameTweaks = makeTweaksStatus({
+      liveState: "Tweaked",
+      hasActiveTweaks: true,
+      appliedTweaks: legacyApplied,
+    });
+    state.gameTweaksDraft = normalizeGameTweaksConfig(legacyApplied);
+
+    expect(isGameTweaksDirty(state)).toBe(true);
+
+    renderGameTweaksView();
+    expect(dom.tweakNoBloom.checked).toBe(true);
+    expect(dom.tweakNoBloom.disabled).toBe(true);
+    expect(dom.tweakNoBloomHint.textContent).toBe(
+      "Required while Disable motion blur is enabled (prevents pitch-black stage lighting)."
+    );
+    expect(dom.btnApplyTweaks.disabled).toBe(false);
+    expect(dom.tweaksDirtyPill.textContent).toBe("Pending changes");
+
+    // Turning motion blur off unlocks bloom and restores default hint text.
+    state.gameTweaksDraft = {
+      ...DEFAULT_GAME_TWEAKS,
+      disableMotionBlur: false,
+      disableBloom: true,
+    };
+    renderGameTweaksView();
+    expect(dom.tweakNoBloom.checked).toBe(true);
+    expect(dom.tweakNoBloom.disabled).toBe(false);
+    expect(dom.tweakNoBloomHint.textContent).toBe(
+      "Also disables dynamic auto-exposure (falls back cleanly to static CLUT lighting)."
+    );
   });
 });
 

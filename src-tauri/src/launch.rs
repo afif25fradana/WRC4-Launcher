@@ -466,37 +466,70 @@ pub async fn set_post_launch_behavior(
     .await
 }
 
-#[tauri::command]
-pub async fn apply_post_launch_behavior(app: tauri::AppHandle) -> Result<(), LauncherError> {
-    let settings_path = settings::default_settings_path()?;
-    let behavior = crate::run_blocking(move || {
-        settings::load_from_path(&settings_path).map(|s| s.post_launch_behavior)
-    })
-    .await?;
+pub(crate) fn load_post_launch_behavior_with(
+    state: &AppState,
+    settings_path: &Path,
+) -> Result<PostLaunchBehavior, LauncherError> {
+    let _settings_guard = state.lock_settings()?;
+    settings::load_from_path(settings_path).map(|s| s.post_launch_behavior)
+}
 
+pub(crate) fn dispatch_post_launch_behavior<W, M, C>(
+    behavior: PostLaunchBehavior,
+    window: Option<W>,
+    minimize_fn: M,
+    close_fn: C,
+) -> Result<(), LauncherError>
+where
+    M: FnOnce(W) -> Result<(), LauncherError>,
+    C: FnOnce(W) -> Result<(), LauncherError>,
+{
     match behavior {
         PostLaunchBehavior::KeepOpen => Ok(()),
         PostLaunchBehavior::Minimize => {
-            if let Some(win) = app.get_webview_window("main") {
-                win.minimize().map_err(|err| {
-                    LauncherError::new(ErrorCode::Win32ApiError, "Failed to minimize window")
-                        .with_detail(err.to_string())
-                })?;
-            }
-            Ok(())
+            let win = window.ok_or_else(|| {
+                LauncherError::new(ErrorCode::Win32ApiError, "Main window handle unavailable.")
+            })?;
+            minimize_fn(win)
         }
         PostLaunchBehavior::Close => {
-            if let Some(win) = app.get_webview_window("main") {
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(80));
-                    if let Err(err) = win.close() {
-                        eprintln!("Warning: failed to close launcher window after launch: {err}");
-                    }
-                });
-            }
-            Ok(())
+            let win = window.ok_or_else(|| {
+                LauncherError::new(ErrorCode::Win32ApiError, "Main window handle unavailable.")
+            })?;
+            close_fn(win)
         }
     }
+}
+
+#[tauri::command]
+pub async fn apply_post_launch_behavior(app: tauri::AppHandle) -> Result<(), LauncherError> {
+    let settings_path = settings::default_settings_path()?;
+    let app_for_read = app.clone();
+    let behavior = crate::run_blocking(move || {
+        let state = app_for_read.state::<AppState>();
+        load_post_launch_behavior_with(&state, &settings_path)
+    })
+    .await?;
+
+    dispatch_post_launch_behavior(
+        behavior,
+        app.get_webview_window("main"),
+        |win| {
+            win.minimize().map_err(|err| {
+                LauncherError::new(ErrorCode::Win32ApiError, "Failed to minimize window")
+                    .with_detail(err.to_string())
+            })
+        },
+        |win| {
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                if let Err(err) = win.close() {
+                    eprintln!("Warning: failed to close launcher window after launch: {err}");
+                }
+            });
+            Ok(())
+        },
+    )
 }
 
 pub(crate) fn resolve_effective_affinity(
@@ -616,7 +649,7 @@ where
             let Some(gpu) = matched else {
                 return Err(LauncherError::new(
                     ErrorCode::VulkanUnavailable,
-                    "Preferred GPU is no longer detected. Switch Preferred GPU back to Auto (or re-select a detected GPU) in Tab 03.",
+                    "Preferred GPU is no longer detected. Switch Preferred GPU back to Auto (or re-select a detected GPU) in Video & Audio.",
                 ));
             };
             if let Some(uuid) = &gpu.device_uuid {
@@ -626,7 +659,7 @@ where
             } else {
                 return Err(LauncherError::new(
                     ErrorCode::VulkanUnavailable,
-                    "Preferred GPU name is ambiguous on this pre-1.1 Vulkan driver. Switch Preferred GPU back to Auto (or re-select a detected GPU) in Tab 03.",
+                    "Preferred GPU name is ambiguous on this pre-1.1 Vulkan driver. Switch Preferred GPU back to Auto (or re-select a detected GPU) in Video & Audio.",
                 ));
             }
         }
@@ -1324,7 +1357,8 @@ mod tests {
         .expect_err("stale GPU must fail VulkanUnavailable");
         assert_eq!(stale_err.code, ErrorCode::VulkanUnavailable);
         assert!(stale_err.message.contains("Auto"));
-        assert!(stale_err.message.contains("Tab 03"));
+        assert!(stale_err.message.contains("Video & Audio"));
+        assert!(!stale_err.message.contains("Tab 03"));
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1353,6 +1387,99 @@ mod tests {
             let loaded = settings::load_from_path(&settings_path).expect("reload settings");
             assert_eq!(loaded.post_launch_behavior, mode);
         }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn apply_post_launch_behavior_helpers_handle_variants_missing_window_and_corrupt_settings() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("time")
+            .as_nanos();
+        let temp_dir = std::env::temp_dir().join(format!(
+            "wrc4_apply_post_launch_{}_{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        let settings_path = temp_dir.join("settings.json");
+        let state = AppState::new();
+
+        // KeepOpen succeeds without touching window handle.
+        set_post_launch_behavior_with(&settings_path, PostLaunchBehavior::KeepOpen)
+            .expect("save keep open");
+        let keep_behavior =
+            load_post_launch_behavior_with(&state, &settings_path).expect("load keep open");
+        assert_eq!(keep_behavior, PostLaunchBehavior::KeepOpen);
+        dispatch_post_launch_behavior(
+            keep_behavior,
+            None::<()>,
+            |()| unreachable!("KeepOpen must not minimize"),
+            |()| unreachable!("KeepOpen must not close"),
+        )
+        .expect("KeepOpen succeeds even with None window");
+
+        // Minimize invokes minimize_fn with Some(win), errors with None.
+        set_post_launch_behavior_with(&settings_path, PostLaunchBehavior::Minimize)
+            .expect("save minimize");
+        let min_behavior =
+            load_post_launch_behavior_with(&state, &settings_path).expect("load minimize");
+        assert_eq!(min_behavior, PostLaunchBehavior::Minimize);
+        let mut minimized = false;
+        dispatch_post_launch_behavior(
+            min_behavior,
+            Some(()),
+            |()| {
+                minimized = true;
+                Ok(())
+            },
+            |()| unreachable!("Minimize must not close"),
+        )
+        .expect("Minimize succeeds with window");
+        assert!(minimized);
+        let min_missing = dispatch_post_launch_behavior(
+            min_behavior,
+            None::<()>,
+            |()| Ok(()),
+            |()| Ok(()),
+        )
+        .expect_err("Minimize without window must fail");
+        assert_eq!(min_missing.code, ErrorCode::Win32ApiError);
+        assert_eq!(min_missing.message, "Main window handle unavailable.");
+
+        // Close invokes close_fn with Some(win), errors with None.
+        set_post_launch_behavior_with(&settings_path, PostLaunchBehavior::Close)
+            .expect("save close");
+        let close_behavior =
+            load_post_launch_behavior_with(&state, &settings_path).expect("load close");
+        assert_eq!(close_behavior, PostLaunchBehavior::Close);
+        let mut closed = false;
+        dispatch_post_launch_behavior(
+            close_behavior,
+            Some(()),
+            |()| unreachable!("Close must not minimize"),
+            |()| {
+                closed = true;
+                Ok(())
+            },
+        )
+        .expect("Close succeeds with window");
+        assert!(closed);
+        let close_missing = dispatch_post_launch_behavior(
+            close_behavior,
+            None::<()>,
+            |()| Ok(()),
+            |()| Ok(()),
+        )
+        .expect_err("Close without window must fail");
+        assert_eq!(close_missing.code, ErrorCode::Win32ApiError);
+        assert_eq!(close_missing.message, "Main window handle unavailable.");
+
+        // Corrupt settings.json fails cleanly.
+        std::fs::write(&settings_path, b"{not valid json").expect("write corrupt settings");
+        let corrupt_err = load_post_launch_behavior_with(&state, &settings_path)
+            .expect_err("corrupt settings must return error");
+        assert_eq!(corrupt_err.code, ErrorCode::ConfigParseFailed);
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }

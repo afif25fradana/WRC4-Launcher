@@ -181,19 +181,15 @@ pub fn probe_graphics_status_with(
     probe_graphics_status_with_settings(state, vulkan_probe, None)
 }
 
-fn load_graphics_prefs(settings_path: Option<&Path>) -> (Option<SelectedGpu>, DxvkHudPreset) {
+fn load_graphics_prefs(
+    settings_path: Option<&Path>,
+) -> Result<(Option<SelectedGpu>, DxvkHudPreset), LauncherError> {
     match settings_path {
-        Some(path) => match settings::load_from_path(path) {
-            Ok(loaded) => (loaded.selected_gpu, loaded.dxvk_hud),
-            Err(err) => {
-                eprintln!(
-                    "Warning: failed to load graphics preferences from {}: {err}",
-                    path.display()
-                );
-                (None, DxvkHudPreset::Off)
-            }
-        },
-        None => (None, DxvkHudPreset::Off),
+        Some(path) => {
+            let loaded = settings::load_from_path(path)?;
+            Ok((loaded.selected_gpu, loaded.dxvk_hud))
+        }
+        None => Ok((None, DxvkHudPreset::Off)),
     }
 }
 
@@ -207,7 +203,7 @@ pub(crate) fn probe_graphics_status_with_settings(
         Some(dir) if dir.is_dir() => detect_active_wrapper(&dir),
         _ => (ActiveWrapper::None, None),
     };
-    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path);
+    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path)?;
     Ok(build_graphics_status(
         vulkan_probe,
         active_wrapper,
@@ -506,7 +502,11 @@ where
         }
         Err(err) => eprintln!("Warning: failed to lock settings for last_dxvk_settings: {err}"),
     }
-    let (selected_gpu, dxvk_hud) = load_graphics_prefs(Some(settings_path));
+    let (selected_gpu, dxvk_hud) =
+        load_graphics_prefs(Some(settings_path)).unwrap_or_else(|err| {
+            eprintln!("Warning: failed to load graphics preferences after DXVK install: {err}");
+            (None, DxvkHudPreset::Off)
+        });
 
     Ok(build_graphics_status(
         vulkan_probe,
@@ -661,7 +661,10 @@ where
         return Err(err);
     }
 
-    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path);
+    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path).unwrap_or_else(|err| {
+        eprintln!("Warning: failed to load graphics preferences after dgVoodoo2 import: {err}");
+        (None, DxvkHudPreset::Off)
+    });
     Ok(build_graphics_status(
         vulkan_probe,
         ActiveWrapper::DgVoodoo2,
@@ -774,7 +777,10 @@ where
         }
     }
 
-    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path);
+    let (selected_gpu, dxvk_hud) = load_graphics_prefs(settings_path).unwrap_or_else(|err| {
+        eprintln!("Warning: failed to load graphics preferences after wrapper removal: {err}");
+        (None, DxvkHudPreset::Off)
+    });
     Ok(build_graphics_status(
         vulkan_probe,
         ActiveWrapper::None,
@@ -2095,6 +2101,39 @@ mod tests {
             std::fs::read(game_dir.join("d3d9.dll")).expect("d3d9.dll untouched"),
             old_dll
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_graphics_prefs_handles_fresh_install_and_propagates_corrupt_settings() {
+        assert_eq!(
+            load_graphics_prefs(None).expect("None settings_path returns defaults"),
+            (None, DxvkHudPreset::Off)
+        );
+
+        let dir = unique_temp_dir("graphics_prefs_parity");
+        let state = AppState::new();
+
+        let missing_path = dir.join("missing_settings.json");
+        let fresh = probe_graphics_status_with_settings(
+            &state,
+            fake_vulkan_available(),
+            Some(&missing_path),
+        )
+        .expect("missing settings.json must succeed with defaults");
+        assert_eq!(fresh.selected_gpu, None);
+        assert_eq!(fresh.dxvk_hud, DxvkHudPreset::Off);
+
+        let corrupt_path = dir.join("corrupt_settings.json");
+        std::fs::write(&corrupt_path, "{corrupt json").expect("write corrupt settings");
+        let err = probe_graphics_status_with_settings(
+            &state,
+            fake_vulkan_available(),
+            Some(&corrupt_path),
+        )
+        .expect_err("corrupt settings.json must fail with ConfigParseFailed");
+        assert_eq!(err.code, ErrorCode::ConfigParseFailed);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

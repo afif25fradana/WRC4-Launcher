@@ -196,7 +196,6 @@ pub fn evaluate_probed_devices(devices: &[ProbedDeviceInfo]) -> VulkanProbeResul
             });
             VulkanGpuInfo {
                 device_name: dev.device_name.clone(),
-                device_type: dev.device_type,
                 api_version: format_vulkan_api_version(dev.api_version),
                 device_uuid: dev.device_uuid.clone(),
                 is_discrete: dev.device_type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU,
@@ -440,6 +439,8 @@ mod tests {
         assert_eq!(probed.api_version.as_deref(), Some("1.4.300"));
         assert_eq!(probed.gpu_name.as_deref(), Some("NVIDIA GeForce RTX 4070"));
         assert_eq!(probed.recommended_dxvk, Some(DxvkVersionId::V3_2));
+        let gpu_json = serde_json::to_value(&probed.gpus[0]).expect("serialize VulkanGpuInfo");
+        assert!(gpu_json.get("deviceType").is_none());
     }
 
     #[test]

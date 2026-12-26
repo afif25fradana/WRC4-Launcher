@@ -2,7 +2,6 @@ import {
   DEFAULT_DXVK_SETTINGS,
   DEFAULT_GAME_TWEAKS,
   DEFAULT_WRC4_CONFIG,
-  cloneData,
 } from "../core/constants.ts";
 import { hasAnyBusyOperation, isEnvFailed, parseDraftSafeInt } from "../core/domain.ts";
 import { normalizeError } from "../core/errors.ts";
@@ -120,11 +119,11 @@ export async function initializeApp(): Promise<void> {
   state.busy.init = true;
   state.env = null;
   state.config = null;
-  state.configDraft = cloneData(DEFAULT_WRC4_CONFIG);
+  state.configDraft = structuredClone(DEFAULT_WRC4_CONFIG);
   state.configReadOnlyDraft = false;
   state.lastConfigSave = null;
   state.graphics = null;
-  state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
+  state.dxvkDraft = structuredClone(DEFAULT_DXVK_SETTINGS);
   state.selectedDxvkVersion = "V2_7_1";
   state.playRendererIntent = null;
   state.firewall = null;
@@ -135,7 +134,7 @@ export async function initializeApp(): Promise<void> {
   state.saveSnapshots = null;
   state.staging = null;
   state.gameTweaks = null;
-  state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
+  state.gameTweaksDraft = structuredClone(DEFAULT_GAME_TWEAKS);
   state.launchResult = null;
   state.pendingRestoreTarget = null;
   state.errors = createEmptyErrors();
@@ -146,35 +145,35 @@ export async function initializeApp(): Promise<void> {
   emitChange();
 
   try {
-    state.env = await api.detectEnvironment();
-  } catch (rawErr) {
-    const err = normalizeError(rawErr);
-    state.errors.env = err;
-    state.notices.global = {
-      tone: "err",
-      title: "Environment detection failed (" + err.code + ")",
-      text: err.message,
-      detail: err.detail,
-    };
+    try {
+      state.env = await api.detectEnvironment();
+    } catch (rawErr) {
+      const err = normalizeError(rawErr);
+      state.errors.env = err;
+      state.notices.global = {
+        tone: "err",
+        title: "Environment detection failed (" + err.code + ")",
+        text: err.message,
+        detail: err.detail,
+      };
+      return;
+    }
+
+    state.postLaunchBehavior = state.env.postLaunchBehavior || "KeepOpen";
+    state.configReadOnlyDraft = Boolean(state.env.configIsReadOnly);
+    const hasGameDir = Boolean(state.env.gameDir);
+
+    await hydrateProbes({
+      hasGameDir,
+      includeConfigAndCpu: true,
+      includeSaveSnapshots: true,
+      clearConfigNoticeOnSuccess: true,
+      resetGameSlicesOnReject: true,
+    });
+  } finally {
     state.busy.init = false;
     emitChange();
-    return;
   }
-
-  state.postLaunchBehavior = state.env.postLaunchBehavior || "KeepOpen";
-  state.configReadOnlyDraft = Boolean(state.env.configIsReadOnly);
-  const hasGameDir = Boolean(state.env.gameDir);
-
-  await hydrateProbes({
-    hasGameDir,
-    includeConfigAndCpu: true,
-    includeSaveSnapshots: true,
-    clearConfigNoticeOnSuccess: true,
-    resetGameSlicesOnReject: true,
-  });
-
-  state.busy.init = false;
-  emitChange();
 }
 
 export async function handleBrowseGameDir(): Promise<void> {
@@ -196,11 +195,11 @@ export async function handleBrowseGameDir(): Promise<void> {
     }
 
     const needsConfigAndCpuRecovery =
-      !state.env || isEnvFailed(state) || !state.cpu || (!state.config && !state.errors.config);
+      !state.env || isEnvFailed(state) || !state.cpu || !state.config;
 
     state.env = await api.setManualGameDir(selected);
     state.graphics = null;
-    state.dxvkDraft = cloneData(DEFAULT_DXVK_SETTINGS);
+    state.dxvkDraft = structuredClone(DEFAULT_DXVK_SETTINGS);
     state.selectedDxvkVersion = "V2_7_1";
     state.playRendererIntent = null;
     syncDxvkFormFromDraft();
@@ -208,7 +207,7 @@ export async function handleBrowseGameDir(): Promise<void> {
     state.asi = null;
     state.staging = null;
     state.gameTweaks = null;
-    state.gameTweaksDraft = cloneData(DEFAULT_GAME_TWEAKS);
+    state.gameTweaksDraft = structuredClone(DEFAULT_GAME_TWEAKS);
     syncGameTweaksFormFromDraft();
     state.launchResult = null;
     state.errors = {
@@ -513,6 +512,7 @@ export function bindEvents(): void {
 
   const onTweakDraftChange = (): void => {
     state.gameTweaksDraft = readGameTweaksFromForm();
+    syncGameTweaksFormFromDraft();
     emitChange();
   };
   for (const input of [
@@ -558,6 +558,9 @@ export function bindEvents(): void {
 
   for (const radio of dom.affinityRadios) {
     radio.addEventListener("change", () => {
+      if (hasAnyBusyOperation(state)) {
+        return;
+      }
       if (radio.checked && isAffinityMode(radio.value)) {
         state.affinityMode = radio.value;
         state.affinityUserSelected = true;

@@ -159,11 +159,13 @@ export function normalizeGameTweaksConfig(raw: unknown): GameTweaksConfig {
   const shadow: ShadowQualityPreset = isValidShadowQuality(src.shadowQuality)
     ? src.shadowQuality
     : "Stock";
+  const disableMotionBlur = Boolean(src.disableMotionBlur);
+  const disableBloom = Boolean(src.disableBloom) || disableMotionBlur;
   return {
     skipIntro: Boolean(src.skipIntro),
-    disableBloom: Boolean(src.disableBloom),
+    disableBloom,
     disableDof: Boolean(src.disableDof),
-    disableMotionBlur: Boolean(src.disableMotionBlur),
+    disableMotionBlur,
     disableLensFlare: Boolean(src.disableLensFlare),
     disableVignetting: Boolean(src.disableVignetting),
     shadowQuality: shadow,

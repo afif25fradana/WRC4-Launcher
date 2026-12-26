@@ -12,9 +12,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import indexHtml from "../../index.html?raw";
 import { DEFAULT_DXVK_SETTINGS, DEFAULT_GAME_TWEAKS, DEFAULT_WRC4_CONFIG } from "../core/constants.ts";
-import { normalizeError, normalizeLegacyTabText } from "../core/errors.ts";
-import { cacheDom } from "../dom/cache.ts";
-import { handleStagingError } from "../features/mods.ts";
+import { normalizeError } from "../core/errors.ts";
+import { cacheDom, getDom } from "../dom/cache.ts";
+import { handleStagingError, renderStagingView } from "../features/mods.ts";
 import { api, openDialog } from "../ipc/client.ts";
 import { state } from "../state/store.ts";
 
@@ -30,26 +30,8 @@ function mountIndexHtml(): void {
   cacheDom();
 }
 
-describe("normalizeLegacyTabText", () => {
-  it("maps legacy tab references to current view names case-insensitively", () => {
-    expect(normalizeLegacyTabText("Configure this in Tab 03.")).toBe(
-      "Configure this in Video & Audio."
-    );
-    expect(normalizeLegacyTabText("OPEN IN TAB 03.")).toBe("OPEN in Video & Audio.");
-    expect(normalizeLegacyTabText("Tab 03 shows Vulkan status")).toBe(
-      "Video & Audio shows Vulkan status"
-    );
-    expect(normalizeLegacyTabText("tab 03")).toBe("Video & Audio");
-    expect(normalizeLegacyTabText("Go to 04 Mod Staging")).toBe("Go to Mods");
-    expect(normalizeLegacyTabText("go to 04 mod staging")).toBe("go to Mods");
-    expect(normalizeLegacyTabText("Check 05 Game Tweaks")).toBe("Check Tweaks");
-    expect(normalizeLegacyTabText("check 05 game tweaks")).toBe("check Tweaks");
-    expect(normalizeLegacyTabText("Unrelated error text")).toBe("Unrelated error text");
-  });
-});
-
 describe("normalizeError", () => {
-  it("preserves structured ErrorPayload fields and normalizes legacy tab text", () => {
+  it("preserves structured ErrorPayload fields verbatim", () => {
     const normalized = normalizeError({
       code: "CONFIG_WRITE_FAILED",
       message: "Fix this in Tab 03.",
@@ -58,8 +40,8 @@ describe("normalizeError", () => {
     });
     expect(normalized).toEqual({
       code: "CONFIG_WRITE_FAILED",
-      message: "Fix this in Video & Audio.",
-      detail: "See Mods and Tweaks.",
+      message: "Fix this in Tab 03.",
+      detail: "See 04 Mod Staging and 05 Game Tweaks.",
       recoverable: false,
     });
   });
@@ -73,19 +55,19 @@ describe("normalizeError", () => {
     });
   });
 
-  it("normalizes string errors to IPC_ERROR", () => {
+  it("normalizes string errors to IPC_ERROR verbatim", () => {
     expect(normalizeError("Check Tab 03")).toEqual({
       code: "IPC_ERROR",
-      message: "Check Video & Audio",
+      message: "Check Tab 03",
       detail: null,
       recoverable: true,
     });
   });
 
-  it("normalizes generic Error instances to IPC_ERROR", () => {
+  it("normalizes generic Error instances to IPC_ERROR verbatim", () => {
     expect(normalizeError(new Error("Boom in 05 Game Tweaks"))).toEqual({
       code: "IPC_ERROR",
-      message: "Boom in Tweaks",
+      message: "Boom in 05 Game Tweaks",
       detail: null,
       recoverable: true,
     });
@@ -102,6 +84,59 @@ describe("normalizeError", () => {
     expect(normalizeError(undefined)).toEqual(fallback);
     expect(normalizeError(42)).toEqual(fallback);
     expect(normalizeError({})).toEqual(fallback);
+  });
+
+  it("rejects non-string or blank code, trims detail, and falls back on blank messages", () => {
+    expect(normalizeError({ code: "", message: "Non-empty msg" })).toEqual({
+      code: "IPC_ERROR",
+      message: "Non-empty msg",
+      detail: null,
+      recoverable: true,
+    });
+    expect(normalizeError({ code: "   ", message: "Non-empty msg" })).toEqual({
+      code: "IPC_ERROR",
+      message: "Non-empty msg",
+      detail: null,
+      recoverable: true,
+    });
+    expect(normalizeError({ code: 500, message: "Numeric code" })).toEqual({
+      code: "IPC_ERROR",
+      message: "Numeric code",
+      detail: null,
+      recoverable: true,
+    });
+    expect(normalizeError({ code: "ERR_CODE", message: 123 })).toEqual({
+      code: "IPC_ERROR",
+      message: "123",
+      detail: null,
+      recoverable: true,
+    });
+    expect(normalizeError({ code: "ERR_CODE", message: "   ", detail: "  \t  " })).toEqual({
+      code: "ERR_CODE",
+      message: "Unexpected error occurred.",
+      detail: null,
+      recoverable: true,
+    });
+    expect(
+      normalizeError({ code: "ERR_CODE", message: "Failed", detail: "  extra info  ", recoverable: false })
+    ).toEqual({
+      code: "ERR_CODE",
+      message: "Failed",
+      detail: "extra info",
+      recoverable: false,
+    });
+    expect(normalizeError("   ")).toEqual({
+      code: "IPC_ERROR",
+      message: "Unexpected error occurred.",
+      detail: null,
+      recoverable: true,
+    });
+    expect(normalizeError(new Error("   "))).toEqual({
+      code: "IPC_ERROR",
+      message: "Unexpected error occurred.",
+      detail: null,
+      recoverable: true,
+    });
   });
 });
 
@@ -349,7 +384,7 @@ describe("ipc/client api commands", () => {
     });
     await expect(api.detectEnvironment()).rejects.toEqual({
       code: "GAME_RUNNING",
-      message: "Close WRC4.exe first (Video & Audio)",
+      message: "Close WRC4.exe first (Tab 03)",
       detail: "PID 1234",
       recoverable: false,
     });
@@ -389,11 +424,12 @@ describe("ipc/client api commands", () => {
 });
 
 describe("handleStagingError", () => {
-  it("reports warning notice when STAGING_CONFLICT mentions WRC4.exe", () => {
+  it("reports warning notice when error code is GAME_RUNNING and renders it into stagingNoticeSlot", () => {
     mountIndexHtml();
+    const dom = getDom();
     handleStagingError(
       {
-        code: "STAGING_CONFLICT",
+        code: "GAME_RUNNING",
         message: "Cannot modify files while wrc4.exe is running.",
         detail: "PID 99",
         recoverable: true,
@@ -406,14 +442,23 @@ describe("handleStagingError", () => {
       text: "Close WRC4.exe before staging or restoring .MIX files.",
       detail: "PID 99",
     });
+
+    renderStagingView();
+    expect(dom.stagingNoticeSlot.children.length).toBeGreaterThan(0);
+    expect(dom.stagingNoticeSlot.querySelector(".banner")?.className).toContain("banner-warn");
+    expect(dom.stagingNoticeSlot.querySelector(".banner-title")?.textContent).toBe(
+      "WRC4.exe is running"
+    );
+    expect(dom.stagingNoticeSlot.querySelector(".banner-detail")?.textContent).toBe("PID 99");
   });
 
-  it("reports error notice when STAGING_CONFLICT does not mention WRC4.exe", () => {
+  it("reports error notice when error code is STAGING_CONFLICT and renders it into stagingNoticeSlot", () => {
     mountIndexHtml();
+    const dom = getDom();
     handleStagingError(
       {
         code: "STAGING_CONFLICT",
-        message: "Manifest lock held by another operation.",
+        message: "Manifest lock held while WRC4.exe check was bypassed.",
         detail: null,
         recoverable: true,
       },
@@ -422,13 +467,25 @@ describe("handleStagingError", () => {
     expect(state.notices.staging).toEqual({
       tone: "err",
       title: "Staging mod failed (STAGING_CONFLICT)",
-      text: "Manifest lock held by another operation.",
+      text: "Manifest lock held while WRC4.exe check was bypassed.",
       detail: null,
     });
+
+    renderStagingView();
+    expect(dom.stagingNoticeSlot.children.length).toBeGreaterThan(0);
+    expect(dom.stagingNoticeSlot.querySelector(".banner")?.className).toContain("banner-err");
+    expect(dom.stagingNoticeSlot.querySelector(".banner-title")?.textContent).toBe(
+      "Staging mod failed (STAGING_CONFLICT)"
+    );
+    expect(dom.stagingNoticeSlot.querySelector(".banner-text")?.textContent).toBe(
+      "Manifest lock held while WRC4.exe check was bypassed."
+    );
+    expect(dom.stagingNoticeSlot.querySelector(".banner-detail")).toBeNull();
   });
 
-  it("maps STAGING_VANILLA_MISMATCH and MIX_PATCH_FAILED to targeted error notices", () => {
+  it("maps STAGING_VANILLA_MISMATCH and MIX_PATCH_FAILED to targeted error notices in stagingNoticeSlot", () => {
     mountIndexHtml();
+    const dom = getDom();
     handleStagingError(
       {
         code: "STAGING_VANILLA_MISMATCH",
@@ -441,6 +498,13 @@ describe("handleStagingError", () => {
     expect(state.notices.staging?.tone).toBe("err");
     expect(state.notices.staging?.title).toBe("Vanilla file checksum mismatch");
     expect(state.notices.staging?.detail).toBe("sha mismatch");
+
+    renderStagingView();
+    expect(dom.stagingNoticeSlot.children.length).toBeGreaterThan(0);
+    expect(dom.stagingNoticeSlot.querySelector(".banner-title")?.textContent).toBe(
+      "Vanilla file checksum mismatch"
+    );
+    expect(dom.stagingNoticeSlot.querySelector(".banner-detail")?.textContent).toBe("sha mismatch");
 
     handleStagingError(
       {
@@ -456,5 +520,14 @@ describe("handleStagingError", () => {
       "External Data.mix incompatible with active tweaks"
     );
     expect(state.notices.staging?.detail).toBe("Unsupported BML layout");
+
+    renderStagingView();
+    expect(dom.stagingNoticeSlot.children.length).toBeGreaterThan(0);
+    expect(dom.stagingNoticeSlot.querySelector(".banner-title")?.textContent).toBe(
+      "External Data.mix incompatible with active tweaks"
+    );
+    expect(dom.stagingNoticeSlot.querySelector(".banner-detail")?.textContent).toBe(
+      "Unsupported BML layout"
+    );
   });
 });

@@ -1,11 +1,6 @@
 import { VIEW_TITLES } from "../core/constants.ts";
-import {
-  countActiveGameTweaks,
-  hasAnyBusyOperation,
-  isEnvFailed,
-  isGameTweaksDirty,
-} from "../core/domain.ts";
-import { formatActiveWrapper } from "../core/format.ts";
+import { hasAnyBusyOperation, isEnvFailed, isGameTweaksDirty } from "../core/domain.ts";
+import { countActiveGameTweaks, formatActiveWrapper } from "../core/format.ts";
 import { getDom } from "../dom/cache.ts";
 import {
   el,
@@ -281,7 +276,6 @@ export function renderLaunchDock(): void {
 
   const slot = dom.launchFeedbackSlot;
   if (state.notices.launch) {
-    slot.hidden = false;
     slot.className =
       state.notices.launch.tone === "warn" ? "launch-feedback is-warn" : "launch-feedback is-err";
     const children: HTMLElement[] = [el("div", "", state.notices.launch.text)];
@@ -300,7 +294,6 @@ export function renderLaunchDock(): void {
   }
 
   if (state.launchResult) {
-    slot.hidden = false;
     slot.className = "launch-feedback is-ok tabular-nums";
     const steamTag = state.launchResult.steamAppIdInjected ? "SteamAppId=256330" : "No AppID";
     const skipTag = state.launchResult.dialogSkipActive ? ", Skip dialog" : "";
@@ -321,6 +314,6 @@ export function renderLaunchDock(): void {
     return;
   }
 
-  slot.hidden = true;
+  slot.className = "launch-feedback";
   slot.replaceChildren();
 }

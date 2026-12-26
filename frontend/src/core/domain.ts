@@ -7,9 +7,7 @@ import {
 import {
   formatActiveWrapper,
   isDxvkWrapper,
-  isTrackTarget,
   normalizeGameTweaksConfig,
-  countActiveGameTweaks,
 } from "./format.ts";
 import type {
   ActiveWrapperKind,
@@ -25,8 +23,6 @@ import type {
   VulkanGpuInfo,
   Wrc4Config,
 } from "../ipc/types.ts";
-
-export { isDxvkWrapper, isTrackTarget, normalizeGameTweaksConfig, countActiveGameTweaks };
 
 export function hasAnyBusyOperation(state: AppState): boolean {
   const b = state.busy;
@@ -240,7 +236,11 @@ export function isGameTweaksDirty(state: AppState): boolean {
   if (!state.gameTweaks) {
     return !areGameTweaksEqual(state.gameTweaksDraft, DEFAULT_GAME_TWEAKS);
   }
-  return !areGameTweaksEqual(state.gameTweaksDraft, state.gameTweaks.appliedTweaks);
+  const applied = state.gameTweaks.appliedTweaks;
+  if (Boolean(applied.disableMotionBlur) && !Boolean(applied.disableBloom)) {
+    return true;
+  }
+  return !areGameTweaksEqual(state.gameTweaksDraft, applied);
 }
 
 export function findMatchingGpuIndex(

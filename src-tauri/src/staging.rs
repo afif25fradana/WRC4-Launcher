@@ -814,7 +814,7 @@ where
 {
     if is_game_running()? {
         return Err(LauncherError::new(
-            ErrorCode::StagingConflict,
+            ErrorCode::GameRunning,
             "Cannot stage mod files while WRC4.exe is running",
         ));
     }
@@ -879,7 +879,7 @@ where
         .eq_ignore_ascii_case(DATA_MIX_RELATIVE_PATH)
     {
         crate::game_tweaks::load_tweaks_manifest(&game_dir)?
-            .map(|m| m.applied_tweaks)
+            .map(|m| m.applied_tweaks.normalized())
             .filter(|t| !t.is_vanilla())
     } else {
         None
@@ -981,7 +981,7 @@ where
 {
     if is_game_running()? {
         return Err(LauncherError::new(
-            ErrorCode::StagingConflict,
+            ErrorCode::GameRunning,
             "Cannot restore vanilla files while WRC4.exe is running",
         ));
     }
@@ -1039,7 +1039,7 @@ where
         .eq_ignore_ascii_case(DATA_MIX_RELATIVE_PATH)
     {
         crate::game_tweaks::load_tweaks_manifest(&game_dir)?
-            .map(|m| m.applied_tweaks)
+            .map(|m| m.applied_tweaks.normalized())
             .filter(|t| !t.is_vanilla())
     } else {
         None
@@ -1431,7 +1431,7 @@ mod tests {
             hard_link_paths,
         )
         .expect_err("running WRC4.exe must fail");
-        assert_eq!(err_running.code, ErrorCode::StagingConflict);
+        assert_eq!(err_running.code, ErrorCode::GameRunning);
     }
 
     #[test]
@@ -1519,7 +1519,7 @@ mod tests {
         let running_err =
             restore_vanilla_file_with(dir.path(), r"Tracks\Finland.mix", &catalog, || Ok(true))
                 .expect_err("running WRC4.exe blocks restore");
-        assert_eq!(running_err.code, ErrorCode::StagingConflict);
+        assert_eq!(running_err.code, ErrorCode::GameRunning);
 
         let restored =
             restore_vanilla_file_with(dir.path(), r"Tracks\Finland.mix", &catalog, || Ok(false))
@@ -2028,5 +2028,253 @@ mod tests {
         );
 
         fs::remove_dir(&tracks_link).expect("remove tracks junction");
+    }
+
+    #[test]
+    fn stage_data_mix_normalizes_legacy_motion_blur_without_bloom() {
+        use crate::dto::{DataMixBaseSource, GameTweaksConfig};
+        use crate::game_tweaks::{
+            TWEAKS_MANIFEST_SCHEMA_VERSION, TweaksManifest, load_tweaks_manifest, tweaks_paths,
+        };
+        use crate::mix::bml::{BmlAttr, BmlDocument, BmlNode, parse_bml, serialize_bml};
+        use crate::mix::{
+            EFLAGS_DEFLATE, MixArchive, MixEntry, compress_raw_deflate, decompress_entry,
+            parse_mix, serialize_mix,
+        };
+
+        fn elem(name: &str, attrs: Vec<(&str, &str)>, children: Vec<BmlNode>) -> BmlNode {
+            BmlNode {
+                unk0: 0,
+                node_type: 1,
+                name: name.to_string(),
+                val: None,
+                attrs: attrs
+                    .into_iter()
+                    .map(|(k, v)| BmlAttr {
+                        key: k.to_string(),
+                        value: v.to_string(),
+                        unk: 0,
+                    })
+                    .collect(),
+                children,
+            }
+        }
+
+        fn make_entry(path: &str, doc: BmlDocument) -> MixEntry {
+            let raw = serialize_bml(&doc).expect("serialize bml");
+            let comp = compress_raw_deflate(&raw).expect("compress bml");
+            MixEntry {
+                name: path.to_string(),
+                data_off: 0,
+                comp_size: comp.len() as u32,
+                uncomp_size: raw.len() as u32,
+                eflags: EFLAGS_DEFLATE,
+                ft_hi: 0,
+                ft_lo: 0,
+                payload: comp,
+            }
+        }
+
+        fn build_data_mix(tag: &str) -> Vec<u8> {
+            let rp_doc = BmlDocument {
+                version: 0,
+                root: elem(
+                    "RenderPipeline",
+                    vec![],
+                    vec![
+                        elem(
+                            "Scene",
+                            vec![("Type", "Shadowmap")],
+                            vec![elem(
+                                "RenderSectionName",
+                                vec![("Name", "ShadowmapSection")],
+                                vec![],
+                            )],
+                        ),
+                        elem(
+                            "Scene",
+                            vec![("Type", "ShadowMapLowRes")],
+                            vec![elem(
+                                "RenderSectionName",
+                                vec![("Name", "ShadowmapSectionLowRes")],
+                                vec![],
+                            )],
+                        ),
+                        elem(
+                            "Scene",
+                            vec![("Type", "WaterDrop")],
+                            vec![elem(
+                                "RenderSectionName",
+                                vec![("Name", "WaterDropsCockpit")],
+                                vec![],
+                            )],
+                        ),
+                        elem(
+                            "Scene",
+                            vec![("Type", "Race")],
+                            vec![
+                                elem(
+                                    "RenderSectionName",
+                                    vec![("Name", "OpaqueStaticSection")],
+                                    vec![],
+                                ),
+                                elem("RenderSectionName", vec![("Name", "MotionBlur")], vec![]),
+                                elem("RenderSectionName", vec![("Name", "Bloom")], vec![]),
+                            ],
+                        ),
+                    ],
+                ),
+            };
+            let rt_doc = BmlDocument {
+                version: 0,
+                root: elem(
+                    "RenderTargets",
+                    vec![],
+                    vec![
+                        elem(
+                            "ShadowRenderTargetSection",
+                            vec![("RenderTargetGroup", "Shadow"), ("Enabled", "true")],
+                            vec![],
+                        ),
+                        elem(
+                            "ShadowRenderTargetSection",
+                            vec![("RenderTargetGroup", "LowResShadow"), ("Enabled", "true")],
+                            vec![],
+                        ),
+                        elem(
+                            "RenderTargetSection",
+                            vec![
+                                ("RenderTargetGroup", "WindshieldDropsAndDirt"),
+                                ("Enabled", "true"),
+                            ],
+                            vec![],
+                        ),
+                    ],
+                ),
+            };
+            let phys_doc = BmlDocument {
+                version: 0,
+                root: elem("Physics", vec![("Tag", tag)], vec![]),
+            };
+            serialize_mix(&MixArchive {
+                version: 1,
+                flags: 1,
+                entries: vec![
+                    make_entry(r"DATA\RENDERPIPELINE_GAMEWORLD.BML", rp_doc),
+                    make_entry(r"DATA\RENDERTARGETCONFIGURATION.BML", rt_doc),
+                    make_entry(r"DATA\PHYSICS\CARS.BML", phys_doc),
+                ],
+            })
+            .expect("serialize synthetic Data.mix")
+        }
+
+        let dir = TempDirGuard::new("stage_legacy_mblur");
+        let mod_dir = TempDirGuard::new("stage_legacy_mblur_mod");
+        let vanilla_bytes = build_data_mix("vanilla");
+        let vanilla_sha: &'static str = Box::leak(sha256_hex(&vanilla_bytes).into_boxed_str());
+        let catalog = [MixFileSpec {
+            relative_path: "Data.mix",
+            vanilla_sha256: vanilla_sha,
+        }];
+        write_test_file(&dir.path().join("MIXFILES.LST"), b"@Data.mix\r\n");
+        write_test_file(&dir.path().join("Data.mix"), &vanilla_bytes);
+
+        let (_, _, tweaks_manifest_path) = tweaks_paths(dir.path());
+        let legacy_manifest = TweaksManifest {
+            schema_version: TWEAKS_MANIFEST_SCHEMA_VERSION,
+            base_source: DataMixBaseSource::Vanilla,
+            base_sha256: vanilla_sha.to_string(),
+            composed_sha256: vanilla_sha.to_string(),
+            deploy_mode: DeployMode::Hardlink,
+            applied_tweaks: GameTweaksConfig {
+                disable_motion_blur: true,
+                disable_bloom: false,
+                ..GameTweaksConfig::default()
+            },
+        };
+        write_test_file(
+            &tweaks_manifest_path,
+            &serde_json::to_vec_pretty(&legacy_manifest).expect("serialize legacy manifest"),
+        );
+
+        let mod_path = mod_dir.path().join("Data.mix");
+        write_test_file(&mod_path, &build_data_mix("mod"));
+
+        stage_mod_file_with(
+            dir.path(),
+            "Data.mix",
+            &mod_path.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect("stage Data.mix with legacy manifest");
+
+        let live_arch =
+            parse_mix(&fs::read(dir.path().join("Data.mix")).expect("read live Data.mix"))
+                .expect("parse live");
+        let rp_entry = live_arch
+            .entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(r"DATA\RENDERPIPELINE_GAMEWORLD.BML"))
+            .expect("rp entry");
+        let rp_doc = parse_bml(&decompress_entry(rp_entry).expect("decompress")).expect("bml");
+        let race = rp_doc
+            .root
+            .children
+            .iter()
+            .find(|c| c.get_attr("Type") == Some("Race"))
+            .expect("Race scene");
+        let race_names: Vec<&str> = race
+            .children
+            .iter()
+            .filter_map(|c| c.get_attr("Name"))
+            .collect();
+        assert!(!race_names.contains(&"MotionBlur"));
+        assert!(!race_names.contains(&"Bloom"));
+
+        let updated_manifest = load_tweaks_manifest(dir.path())
+            .expect("reload manifest")
+            .expect("manifest exists");
+        assert!(updated_manifest.applied_tweaks.disable_motion_blur);
+        assert!(updated_manifest.applied_tweaks.disable_bloom);
+
+        // Also verify restore_vanilla_file_with normalizes a legacy unnormalized manifest.
+        write_test_file(
+            &tweaks_manifest_path,
+            &serde_json::to_vec_pretty(&legacy_manifest).expect("re-seed legacy manifest"),
+        );
+        restore_vanilla_file_with(dir.path(), "Data.mix", &catalog, || Ok(false))
+            .expect("restore vanilla with legacy manifest");
+
+        let restored_manifest = load_tweaks_manifest(dir.path())
+            .expect("reload restored manifest")
+            .expect("manifest exists");
+        assert!(restored_manifest.applied_tweaks.disable_motion_blur);
+        assert!(restored_manifest.applied_tweaks.disable_bloom);
+
+        let restored_arch =
+            parse_mix(&fs::read(dir.path().join("Data.mix")).expect("read restored Data.mix"))
+                .expect("parse restored");
+        let restored_rp_entry = restored_arch
+            .entries
+            .iter()
+            .find(|e| e.name.eq_ignore_ascii_case(r"DATA\RENDERPIPELINE_GAMEWORLD.BML"))
+            .expect("rp entry");
+        let restored_rp_doc =
+            parse_bml(&decompress_entry(restored_rp_entry).expect("decompress")).expect("bml");
+        let restored_race = restored_rp_doc
+            .root
+            .children
+            .iter()
+            .find(|c| c.get_attr("Type") == Some("Race"))
+            .expect("Race scene");
+        let restored_names: Vec<&str> = restored_race
+            .children
+            .iter()
+            .filter_map(|c| c.get_attr("Name"))
+            .collect();
+        assert!(!restored_names.contains(&"MotionBlur"));
+        assert!(!restored_names.contains(&"Bloom"));
     }
 }

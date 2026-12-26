@@ -14,8 +14,6 @@ pub enum ErrorCode {
     ArchiveInvalid,
     WrapperConflict,
     VulkanUnavailable,
-    VulkanProbeFailed,
-    FirewallAccessDenied,
     FirewallElevationCancelled,
     FirewallUpdateFailed,
     SteamNotRunning,
@@ -107,8 +105,6 @@ mod tests {
             (ErrorCode::ArchiveInvalid, "ARCHIVE_INVALID"),
             (ErrorCode::WrapperConflict, "WRAPPER_CONFLICT"),
             (ErrorCode::VulkanUnavailable, "VULKAN_UNAVAILABLE"),
-            (ErrorCode::VulkanProbeFailed, "VULKAN_PROBE_FAILED"),
-            (ErrorCode::FirewallAccessDenied, "FIREWALL_ACCESS_DENIED"),
             (
                 ErrorCode::FirewallElevationCancelled,
                 "FIREWALL_ELEVATION_CANCELLED",

@@ -1,15 +1,15 @@
-import { DEFAULT_GAME_TWEAKS, cloneData } from "../core/constants.ts";
+import { DEFAULT_GAME_TWEAKS } from "../core/constants.ts";
 import {
-  countActiveGameTweaks,
   hasAnyBusyOperation,
   isEnvFailed,
   isGameTweaksDirty,
-  normalizeGameTweaksConfig,
 } from "../core/domain.ts";
 import {
+  countActiveGameTweaks,
   formatTweaksBaseSource,
   formatTweaksDeployMode,
   formatTweaksLiveStateBadge,
+  normalizeGameTweaksConfig,
 } from "../core/format.ts";
 import { normalizeError } from "../core/errors.ts";
 import { getDom } from "../dom/cache.ts";
@@ -27,6 +27,11 @@ import { emitChange, state } from "../state/store.ts";
 import { switchView } from "../views/shell.ts";
 import { refreshStagingStatusNonFatal, setGameTweaksErrorNotice } from "./probes.ts";
 import type { GameTweaksConfig, NoticeAction } from "../ipc/types.ts";
+
+const DEFAULT_BLOOM_HINT =
+  "Also disables dynamic auto-exposure (falls back cleanly to static CLUT lighting).";
+const LOCKED_BLOOM_HINT =
+  "Required while Disable motion blur is enabled (prevents pitch-black stage lighting).";
 
 export function syncGameTweaksFormFromDraft(): void {
   const dom = getDom();
@@ -209,11 +214,12 @@ export function renderGameTweaksView(): void {
   }
 
   const controlsDisabled = envFailed || !hasGameDir || !status || anyBusy;
+  const draft = normalizeGameTweaksConfig(state.gameTweaksDraft);
+  dom.tweakNoBloom.checked = draft.disableBloom;
   for (const input of [
     dom.tweakSkipIntro,
     dom.tweakNoWaterDrops,
     dom.tweakCleanCar,
-    dom.tweakNoBloom,
     dom.tweakNoDof,
     dom.tweakNoMotionBlur,
     dom.tweakNoLensFlare,
@@ -221,6 +227,10 @@ export function renderGameTweaksView(): void {
   ]) {
     input.disabled = controlsDisabled;
   }
+  dom.tweakNoBloom.disabled = controlsDisabled || draft.disableMotionBlur;
+  dom.tweakNoBloomHint.textContent = draft.disableMotionBlur
+    ? LOCKED_BLOOM_HINT
+    : DEFAULT_BLOOM_HINT;
   for (const radio of dom.tweakShadowRadios) {
     radio.disabled = controlsDisabled;
   }
@@ -271,7 +281,7 @@ export async function handleApplyGameTweaks(
     : readGameTweaksFromForm();
 
   if (!overrideTweaks) {
-    state.gameTweaksDraft = cloneData(tweaksToApply);
+    state.gameTweaksDraft = structuredClone(tweaksToApply);
   }
   state.busy.gameTweaks = true;
   state.busy.gameTweaksAction = "apply";
@@ -325,7 +335,7 @@ export function handleDiscardGameTweaks(): void {
   }
   state.gameTweaksDraft = state.gameTweaks
     ? normalizeGameTweaksConfig(state.gameTweaks.appliedTweaks)
-    : cloneData(DEFAULT_GAME_TWEAKS);
+    : structuredClone(DEFAULT_GAME_TWEAKS);
   syncGameTweaksFormFromDraft();
   state.notices.gameTweaks = {
     tone: "info",
