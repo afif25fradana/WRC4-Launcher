@@ -502,11 +502,10 @@ where
         }
         Err(err) => eprintln!("Warning: failed to lock settings for last_dxvk_settings: {err}"),
     }
-    let (selected_gpu, dxvk_hud) =
-        load_graphics_prefs(Some(settings_path)).unwrap_or_else(|err| {
-            eprintln!("Warning: failed to load graphics preferences after DXVK install: {err}");
-            (None, DxvkHudPreset::Off)
-        });
+    let (selected_gpu, dxvk_hud) = load_graphics_prefs(Some(settings_path)).unwrap_or_else(|err| {
+        eprintln!("Warning: failed to load graphics preferences after DXVK install: {err}");
+        (None, DxvkHudPreset::Off)
+    });
 
     Ok(build_graphics_status(
         vulkan_probe,

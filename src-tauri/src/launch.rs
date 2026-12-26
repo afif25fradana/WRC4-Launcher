@@ -1437,13 +1437,9 @@ mod tests {
         )
         .expect("Minimize succeeds with window");
         assert!(minimized);
-        let min_missing = dispatch_post_launch_behavior(
-            min_behavior,
-            None::<()>,
-            |()| Ok(()),
-            |()| Ok(()),
-        )
-        .expect_err("Minimize without window must fail");
+        let min_missing =
+            dispatch_post_launch_behavior(min_behavior, None::<()>, |()| Ok(()), |()| Ok(()))
+                .expect_err("Minimize without window must fail");
         assert_eq!(min_missing.code, ErrorCode::Win32ApiError);
         assert_eq!(min_missing.message, "Main window handle unavailable.");
 
@@ -1465,13 +1461,9 @@ mod tests {
         )
         .expect("Close succeeds with window");
         assert!(closed);
-        let close_missing = dispatch_post_launch_behavior(
-            close_behavior,
-            None::<()>,
-            |()| Ok(()),
-            |()| Ok(()),
-        )
-        .expect_err("Close without window must fail");
+        let close_missing =
+            dispatch_post_launch_behavior(close_behavior, None::<()>, |()| Ok(()), |()| Ok(()))
+                .expect_err("Close without window must fail");
         assert_eq!(close_missing.code, ErrorCode::Win32ApiError);
         assert_eq!(close_missing.message, "Main window handle unavailable.");
 

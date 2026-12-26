@@ -2216,7 +2216,10 @@ mod tests {
         let rp_entry = live_arch
             .entries
             .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(r"DATA\RENDERPIPELINE_GAMEWORLD.BML"))
+            .find(|e| {
+                e.name
+                    .eq_ignore_ascii_case(r"DATA\RENDERPIPELINE_GAMEWORLD.BML")
+            })
             .expect("rp entry");
         let rp_doc = parse_bml(&decompress_entry(rp_entry).expect("decompress")).expect("bml");
         let race = rp_doc
@@ -2259,7 +2262,10 @@ mod tests {
         let restored_rp_entry = restored_arch
             .entries
             .iter()
-            .find(|e| e.name.eq_ignore_ascii_case(r"DATA\RENDERPIPELINE_GAMEWORLD.BML"))
+            .find(|e| {
+                e.name
+                    .eq_ignore_ascii_case(r"DATA\RENDERPIPELINE_GAMEWORLD.BML")
+            })
             .expect("rp entry");
         let restored_rp_doc =
             parse_bml(&decompress_entry(restored_rp_entry).expect("decompress")).expect("bml");
