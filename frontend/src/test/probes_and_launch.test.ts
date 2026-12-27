@@ -99,7 +99,14 @@ const SAMPLE_ASI: AsiStatus = {
 };
 
 const SAMPLE_TWEAKS: GameTweaksStatus = {
-  appliedTweaks: { ...DEFAULT_GAME_TWEAKS, skipIntro: true },
+  appliedTweaks: {
+    ...DEFAULT_GAME_TWEAKS,
+    skipIntro: true,
+    disableGroundGrass: true,
+    reflectionsQuality: "Performance",
+    cockpitFov: "Wide",
+    cockpitHeadInertia: "Dynamic",
+  },
   hasActiveTweaks: true,
   baseSource: "Vanilla",
   liveState: "Tweaked",
@@ -270,7 +277,14 @@ describe("hydrateProbes", () => {
     state.staging = structuredClone(SAMPLE_STAGING);
     state.asi = structuredClone(SAMPLE_ASI);
     state.gameTweaks = structuredClone(SAMPLE_TWEAKS);
-    state.gameTweaksDraft = { ...DEFAULT_GAME_TWEAKS, skipIntro: true };
+    state.gameTweaksDraft = {
+      ...DEFAULT_GAME_TWEAKS,
+      skipIntro: true,
+      disableGroundGrass: true,
+      reflectionsQuality: "Performance",
+      cockpitFov: "ExtraWide",
+      cockpitHeadInertia: "Dynamic",
+    };
 
     await hydrateProbes({
       hasGameDir: true,
@@ -308,6 +322,10 @@ describe("hydrateProbes", () => {
     expect(state.asi).toBeNull();
     expect(state.gameTweaks).toBeNull();
     expect(state.gameTweaksDraft).toEqual(DEFAULT_GAME_TWEAKS);
+    expect(state.gameTweaksDraft.disableGroundGrass).toBe(false);
+    expect(state.gameTweaksDraft.reflectionsQuality).toBe("Stock");
+    expect(state.gameTweaksDraft.cockpitFov).toBe("Stock");
+    expect(state.gameTweaksDraft.cockpitHeadInertia).toBe("Stock");
     expect(syncDxvkForm).toHaveBeenCalledTimes(1);
     expect(syncGameTweaksForm).toHaveBeenCalledTimes(1);
   });

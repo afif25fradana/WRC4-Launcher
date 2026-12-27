@@ -18,6 +18,10 @@ export const DEFAULT_GAME_TWEAKS: Readonly<GameTweaksConfig> = Object.freeze({
   shadowQuality: "Stock",
   disableWaterDrops: false,
   cleanCar: false,
+  disableGroundGrass: false,
+  reflectionsQuality: "Stock",
+  cockpitFov: "Stock",
+  cockpitHeadInertia: "Stock",
 });
 
 export const DEFAULT_WRC4_CONFIG: Readonly<Wrc4Config> = Object.freeze({

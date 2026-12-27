@@ -35,8 +35,13 @@ export function setPill(
   if (!pillEl) {
     return;
   }
-  pillEl.className = "pill pill-" + (tone || "muted");
-  pillEl.textContent = text;
+  const nextClass = "pill pill-" + (tone || "muted");
+  if (pillEl.className !== nextClass) {
+    pillEl.className = nextClass;
+  }
+  if (pillEl.textContent !== text) {
+    pillEl.textContent = text;
+  }
 }
 
 export function setButtonText(buttonEl: HTMLElement | null | undefined, text: string): void {

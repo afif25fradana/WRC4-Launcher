@@ -12,9 +12,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import indexHtml from "../../index.html?raw";
 import { bindEvents, handleBrowseGameDir, initializeApp } from "../app/bootstrap.ts";
-import { DEFAULT_WRC4_CONFIG } from "../core/constants.ts";
+import { DEFAULT_GAME_TWEAKS, DEFAULT_WRC4_CONFIG } from "../core/constants.ts";
 import { cacheDom, getDom } from "../dom/cache.ts";
 import { handleSaveConfig, syncConfigFormFromDraft } from "../features/config.ts";
+import { handleApplyGameTweaks } from "../features/tweaks.ts";
 import { state } from "../state/store.ts";
 
 const mockInvoke = vi.mocked(invoke);
@@ -142,5 +143,77 @@ describe("handleSaveConfig snapshot isolation", () => {
 
     expect(state.config?.width).toBe(1920);
     expect(state.busy.configSave).toBe(false);
+  });
+});
+
+describe("game tweaks concurrency and draft change guards", () => {
+  it("ignores re-entrant handleApplyGameTweaks while an apply is already in flight", async () => {
+    state.env = { ...SAMPLE_ENV };
+    let resolveApply: ((value: unknown) => void) | undefined;
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "apply_game_tweaks") {
+        return new Promise((resolve) => {
+          resolveApply = resolve;
+        });
+      }
+      if (cmd === "get_staging_status") {
+        return Promise.resolve({
+          stagingDir: "C:\\Staging",
+          backupDir: "C:\\Backup",
+          allowlistedTargets: ["Data.mix"],
+          entries: [],
+        });
+      }
+      return Promise.reject(new Error(`Unexpected command: ${cmd}`));
+    });
+
+    const first = handleApplyGameTweaks();
+    const second = handleApplyGameTweaks();
+    await second;
+
+    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    expect(state.busy.gameTweaks).toBe(true);
+
+    resolveApply?.({
+      appliedTweaks: structuredClone(DEFAULT_GAME_TWEAKS),
+      hasActiveTweaks: false,
+      baseSource: "Vanilla",
+      liveState: "Vanilla",
+      liveSha256: "<TEST_HASH_SANITIZED>",
+      expectedSha256: null,
+      deployMode: null,
+      vanillaBackupExists: true,
+      composedPath: "C:\\Composed\\Data.mix",
+      manifestPath: "C:\\Composed\\manifest.json",
+      shaDataMixWarning: false,
+    });
+    await first;
+    expect(state.busy.gameTweaks).toBe(false);
+  });
+
+  it("suppresses tweak draft changes while busy and clears stale gameTweaks notice when idle", () => {
+    bindEvents();
+    const dom = getDom();
+    const staleNotice = {
+      tone: "ok" as const,
+      title: "Tweaks applied",
+      text: "Previous result",
+      detail: null,
+    };
+    state.gameTweaksDraft = structuredClone(DEFAULT_GAME_TWEAKS);
+    state.notices.gameTweaks = staleNotice;
+    state.busy.gameTweaks = true;
+
+    dom.tweakCockpitFov.value = "Wide";
+    dom.tweakCockpitFov.dispatchEvent(new Event("change"));
+    expect(state.gameTweaksDraft.cockpitFov).toBe("Stock");
+    expect(state.notices.gameTweaks).toEqual(staleNotice);
+
+    state.busy.gameTweaks = false;
+    dom.tweakNoGrass.checked = true;
+    dom.tweakNoGrass.dispatchEvent(new Event("change"));
+    expect(state.gameTweaksDraft.disableGroundGrass).toBe(true);
+    expect(state.gameTweaksDraft.cockpitFov).toBe("Wide");
+    expect(state.notices.gameTweaks).toBeNull();
   });
 });

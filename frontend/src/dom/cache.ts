@@ -158,7 +158,11 @@ export interface DomRefs {
   tweakNoMotionBlur: HTMLInputElement;
   tweakNoLensFlare: HTMLInputElement;
   tweakNoVignetting: HTMLInputElement;
+  tweakNoGrass: HTMLInputElement;
   tweakShadowRadios: HTMLInputElement[];
+  tweakReflectionsQuality: HTMLSelectElement;
+  tweakCockpitFov: HTMLSelectElement;
+  tweakCockpitInertia: HTMLSelectElement;
   tweaksDeployMode: HTMLElement;
   tweaksLiveSha: HTMLElement;
   tweaksExpectedSha: HTMLElement;
@@ -404,7 +408,11 @@ export function cacheDom(): DomRefs {
     tweakNoMotionBlur: mustGet("tweak-no-motion-blur", HTMLInputElement),
     tweakNoLensFlare: mustGet("tweak-no-lens-flare", HTMLInputElement),
     tweakNoVignetting: mustGet("tweak-no-vignetting", HTMLInputElement),
+    tweakNoGrass: mustGet("tweak-no-grass", HTMLInputElement),
     tweakShadowRadios: queryElements('input[name="tweakShadowQuality"]', HTMLInputElement),
+    tweakReflectionsQuality: mustGet("tweak-reflections-quality", HTMLSelectElement),
+    tweakCockpitFov: mustGet("tweak-cockpit-fov", HTMLSelectElement),
+    tweakCockpitInertia: mustGet("tweak-cockpit-inertia", HTMLSelectElement),
     tweaksDeployMode: mustGetElement("tweaks-deploy-mode"),
     tweaksLiveSha: mustGetElement("tweaks-live-sha"),
     tweaksExpectedSha: mustGetElement("tweaks-expected-sha"),

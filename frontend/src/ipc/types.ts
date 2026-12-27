@@ -213,6 +213,12 @@ export interface SaveSnapshotStatus {
 
 export type ShadowQualityPreset = "Off" | "Low" | "Stock" | "High";
 
+export type CockpitFovPreset = "Stock" | "Wide" | "ExtraWide";
+
+export type CockpitHeadInertiaPreset = "Stock" | "Dynamic";
+
+export type ReflectionsQualityPreset = "Stock" | "Performance";
+
 export interface GameTweaksConfig {
   skipIntro: boolean;
   disableBloom: boolean;
@@ -223,6 +229,10 @@ export interface GameTweaksConfig {
   shadowQuality: ShadowQualityPreset;
   disableWaterDrops: boolean;
   cleanCar: boolean;
+  disableGroundGrass: boolean;
+  reflectionsQuality: ReflectionsQualityPreset;
+  cockpitFov: CockpitFovPreset;
+  cockpitHeadInertia: CockpitHeadInertiaPreset;
 }
 
 export type DataMixBaseSource = "Vanilla" | "StagedMod";

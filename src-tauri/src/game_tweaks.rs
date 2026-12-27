@@ -2080,7 +2080,7 @@ mod tests {
             "No-op Data.mix round-trip must be byte-identical"
         );
 
-        let all_tweaks = GameTweaksConfig {
+        let all_tweaks_wide = GameTweaksConfig {
             skip_intro: true,
             disable_bloom: true,
             disable_dof: true,
@@ -2090,11 +2090,307 @@ mod tests {
             shadow_quality: ShadowQualityPreset::Off,
             disable_water_drops: true,
             clean_car: true,
-            ..GameTweaksConfig::default()
+            cockpit_fov: CockpitFovPreset::Wide,
+            cockpit_head_inertia: CockpitHeadInertiaPreset::Dynamic,
+            reflections_quality: ReflectionsQualityPreset::Performance,
+            disable_ground_grass: true,
         };
-        let patched = compose_data_mix_bytes(&raw, &all_tweaks).expect("compose all tweaks");
+        let patched = compose_data_mix_bytes(&raw, &all_tweaks_wide).expect("compose all tweaks");
         let patched_arch = parse_mix(&patched).expect("re-parse patched");
         verify_post_patch_invariants(&patched_arch).expect("invariants");
+
+        fn collect_cameras<'a>(node: &'a BmlNode, out: &mut Vec<&'a BmlNode>) {
+            if node.node_type == 1 && node.name == "psCameras" {
+                out.push(node);
+            }
+            for child in &node.children {
+                collect_cameras(child, out);
+            }
+        }
+
+        let vanilla_cam_doc = find_bml_entry(&archive, BML_CAMERAS).expect("vanilla cameras");
+        let patched_cam_doc = find_bml_entry(&patched_arch, BML_CAMERAS).expect("patched cameras");
+        let mut vanilla_cams = Vec::new();
+        let mut patched_cams = Vec::new();
+        collect_cameras(&vanilla_cam_doc.root, &mut vanilla_cams);
+        collect_cameras(&patched_cam_doc.root, &mut patched_cams);
+        assert_eq!(patched_cams.len(), vanilla_cams.len());
+
+        let mut movement_updated = 0usize;
+        let mut checked_cockpit = 0usize;
+        for (target_name, expected_models) in [("COCKPIT_2012", 17usize), ("COCKPIT_2012_NEAR", 15)]
+        {
+            let v_cam = vanilla_cams
+                .iter()
+                .copied()
+                .find(|c| {
+                    c.get_attr("m_uiClassId") == Some("PhysicCockpitCamera")
+                        && c.get_attr("m_szCameraName") == Some(target_name)
+                })
+                .unwrap_or_else(|| panic!("missing vanilla {target_name}"));
+            let p_cam = patched_cams
+                .iter()
+                .copied()
+                .find(|c| {
+                    c.get_attr("m_uiClassId") == Some("PhysicCockpitCamera")
+                        && c.get_attr("m_szCameraName") == Some(target_name)
+                })
+                .unwrap_or_else(|| panic!("missing patched {target_name}"));
+            checked_cockpit += 1;
+
+            assert_eq!(p_cam.get_attr("m_fMovementPercentage"), Some("0.75"));
+            movement_updated += 1;
+
+            let v_other_attrs: Vec<_> = v_cam
+                .attrs
+                .iter()
+                .filter(|a| a.key != "m_fMovementPercentage")
+                .collect();
+            let p_other_attrs: Vec<_> = p_cam
+                .attrs
+                .iter()
+                .filter(|a| a.key != "m_fMovementPercentage")
+                .collect();
+            assert_eq!(
+                p_other_attrs, v_other_attrs,
+                "non-inertia/Look-to-Apex attrs mutated on {target_name}"
+            );
+
+            let v_behav = v_cam
+                .children
+                .iter()
+                .find(|c| {
+                    c.node_type == 1
+                        && c.name == "m_oBehaviours"
+                        && c.get_attr("m_uiClassId") == Some("BehavSpeedToFocal")
+                })
+                .expect("vanilla BehavSpeedToFocal");
+            let p_behav = p_cam
+                .children
+                .iter()
+                .find(|c| {
+                    c.node_type == 1
+                        && c.name == "m_oBehaviours"
+                        && c.get_attr("m_uiClassId") == Some("BehavSpeedToFocal")
+                })
+                .expect("patched BehavSpeedToFocal");
+            assert_eq!(p_behav.get_attr("m_bEnabled"), Some("true"));
+            assert_eq!(p_behav.get_attr("MinSpeedFocal"), Some("66"));
+            assert_eq!(p_behav.get_attr("MaxSpeedFocal"), Some("85"));
+            assert_eq!(p_behav.get_attr("MinSpeed"), v_behav.get_attr("MinSpeed"));
+            assert_eq!(p_behav.get_attr("MaxSpeed"), v_behav.get_attr("MaxSpeed"));
+
+            let v_models: Vec<&BmlNode> = v_cam
+                .children
+                .iter()
+                .filter(|c| c.node_type == 1 && c.name == "m_psModelParams")
+                .collect();
+            let p_models: Vec<&BmlNode> = p_cam
+                .children
+                .iter()
+                .filter(|c| c.node_type == 1 && c.name == "m_psModelParams")
+                .collect();
+            assert_eq!(p_models.len(), expected_models);
+            assert_eq!(v_models.len(), expected_models);
+            for (v_mp, p_mp) in v_models.iter().zip(p_models.iter()) {
+                let v_p = v_mp
+                    .children
+                    .iter()
+                    .find(|c| c.node_type == 1 && c.name == "m_psParams")
+                    .expect("vanilla m_psParams");
+                let p_p = p_mp
+                    .children
+                    .iter()
+                    .find(|c| c.node_type == 1 && c.name == "m_psParams")
+                    .expect("patched m_psParams");
+                assert_eq!(p_p.get_attr("m_fMovementPercentage"), Some("0.75"));
+                movement_updated += 1;
+                let v_p_other: Vec<_> = v_p
+                    .attrs
+                    .iter()
+                    .filter(|a| a.key != "m_fMovementPercentage")
+                    .collect();
+                let p_p_other: Vec<_> = p_p
+                    .attrs
+                    .iter()
+                    .filter(|a| a.key != "m_fMovementPercentage")
+                    .collect();
+                assert_eq!(p_p_other, v_p_other);
+            }
+        }
+        assert_eq!(checked_cockpit, 2);
+        assert_eq!(movement_updated, 34);
+
+        for untouched_name in ["BONNET", "GROUND", "3RD_PERS_2012"] {
+            let v_matches: Vec<&BmlNode> = vanilla_cams
+                .iter()
+                .copied()
+                .filter(|c| c.get_attr("m_szCameraName") == Some(untouched_name))
+                .collect();
+            let p_matches: Vec<&BmlNode> = patched_cams
+                .iter()
+                .copied()
+                .filter(|c| c.get_attr("m_szCameraName") == Some(untouched_name))
+                .collect();
+            assert!(
+                !v_matches.is_empty(),
+                "expected at least one `{untouched_name}` camera in vanilla Data.mix"
+            );
+            assert_eq!(
+                p_matches, v_matches,
+                "`{untouched_name}` camera must remain byte-identical to vanilla"
+            );
+        }
+
+        // ExtraWide FOV variant on real Build 206910 archive
+        let all_tweaks_extrawide = GameTweaksConfig {
+            cockpit_fov: CockpitFovPreset::ExtraWide,
+            ..all_tweaks_wide
+        };
+        let ew_patched =
+            compose_data_mix_bytes(&raw, &all_tweaks_extrawide).expect("compose extrawide");
+        let ew_arch = parse_mix(&ew_patched).expect("re-parse extrawide");
+        verify_post_patch_invariants(&ew_arch).expect("extrawide invariants");
+        let ew_cam_doc = find_bml_entry(&ew_arch, BML_CAMERAS).expect("extrawide cameras");
+        let mut ew_cams = Vec::new();
+        collect_cameras(&ew_cam_doc.root, &mut ew_cams);
+        for target_name in ["COCKPIT_2012", "COCKPIT_2012_NEAR"] {
+            let p_cam = ew_cams
+                .iter()
+                .copied()
+                .find(|c| {
+                    c.get_attr("m_uiClassId") == Some("PhysicCockpitCamera")
+                        && c.get_attr("m_szCameraName") == Some(target_name)
+                })
+                .unwrap_or_else(|| panic!("missing extrawide {target_name}"));
+            let p_behav = p_cam
+                .children
+                .iter()
+                .find(|c| {
+                    c.node_type == 1
+                        && c.name == "m_oBehaviours"
+                        && c.get_attr("m_uiClassId") == Some("BehavSpeedToFocal")
+                })
+                .expect("extrawide BehavSpeedToFocal");
+            assert_eq!(p_behav.get_attr("m_bEnabled"), Some("true"));
+            assert_eq!(p_behav.get_attr("MinSpeedFocal"), Some("70"));
+            assert_eq!(p_behav.get_attr("MaxSpeedFocal"), Some("90"));
+        }
+
+        // Reflections Performance (5 RTs) + all 8 active RTs Enabled="true"
+        let rt_doc = find_bml_entry(&patched_arch, BML_RENDER_TARGETS).expect("render targets");
+        for (group, exp_w, exp_h) in [
+            ("Environment", "64", "64"),
+            ("RearView", "128", "128"),
+            ("BonnetReflection", "25", "25"),
+            ("DynamicReflection", "16", "16"),
+            ("RealTimeScreen", "256", "128"),
+        ] {
+            let node = rt_doc
+                .root
+                .children
+                .iter()
+                .find(|c| c.node_type == 1 && c.get_attr("RenderTargetGroup") == Some(group))
+                .unwrap_or_else(|| panic!("missing RT `{group}`"));
+            assert_eq!(
+                (node.get_attr("Width"), node.get_attr("Height")),
+                (Some(exp_w), Some(exp_h)),
+                "unexpected Performance dims on `{group}`"
+            );
+        }
+        for active_rt in [
+            "Shadow",
+            "LowResShadow",
+            "WindshieldDropsAndDirt",
+            "Environment",
+            "RearView",
+            "BonnetReflection",
+            "DynamicReflection",
+            "RealTimeScreen",
+        ] {
+            let node = rt_doc
+                .root
+                .children
+                .iter()
+                .find(|c| c.node_type == 1 && c.get_attr("RenderTargetGroup") == Some(active_rt))
+                .unwrap_or_else(|| panic!("missing active RT `{active_rt}`"));
+            assert_eq!(
+                node.get_attr("Enabled"),
+                Some("true"),
+                "`{active_rt}` must remain Enabled=\"true\""
+            );
+        }
+
+        // Render pipeline: GrassSection omitted in Race; FoliageSection, ParticlesLowRes, and all 10 Scenes intact
+        let rp_doc = find_bml_entry(&patched_arch, BML_RENDER_PIPELINE).expect("render pipeline");
+        let scene_types: Vec<&str> = rp_doc
+            .root
+            .children
+            .iter()
+            .filter(|c| c.node_type == 1 && c.name == "Scene")
+            .filter_map(|c| c.get_attr("Type"))
+            .collect();
+        for required_scene in [
+            "Shadowmap",
+            "EnvMap",
+            "CubeMap",
+            "RearviewMirror",
+            "ShadowMapLowRes",
+            "Reflection",
+            "Reflection_SkyOnly",
+            "WaterDrop",
+            "Race",
+            "PhotoMode",
+        ] {
+            assert!(
+                scene_types.contains(&required_scene),
+                "missing <Scene Type=\"{required_scene}\">"
+            );
+        }
+        assert_eq!(scene_types.len(), 10);
+
+        let race_scene = rp_doc
+            .root
+            .children
+            .iter()
+            .find(|c| c.node_type == 1 && c.name == "Scene" && c.get_attr("Type") == Some("Race"))
+            .expect("Race scene");
+        let race_sections: Vec<&str> = race_scene
+            .children
+            .iter()
+            .filter(|c| c.node_type == 1 && c.name == "RenderSectionName")
+            .filter_map(|c| c.get_attr("Name"))
+            .collect();
+        assert!(!race_sections.contains(&"GrassSection"));
+        assert!(race_sections.contains(&"FoliageSection"));
+        assert!(race_sections.contains(&"ParticlesLowRes"));
+
+        // DATA\PHYSICS\* entries remain byte-identical to vanilla
+        let vanilla_physics: Vec<_> = archive
+            .entries
+            .iter()
+            .filter(|e| e.name.to_ascii_uppercase().starts_with(r"DATA\PHYSICS\"))
+            .collect();
+        let patched_physics: Vec<_> = patched_arch
+            .entries
+            .iter()
+            .filter(|e| e.name.to_ascii_uppercase().starts_with(r"DATA\PHYSICS\"))
+            .collect();
+        assert!(
+            !vanilla_physics.is_empty(),
+            "expected DATA\\PHYSICS\\* entries in vanilla Data.mix"
+        );
+        assert_eq!(patched_physics.len(), vanilla_physics.len());
+        for (v_entry, p_entry) in vanilla_physics.iter().zip(patched_physics.iter()) {
+            assert_eq!(p_entry.name, v_entry.name);
+            assert_eq!(p_entry.eflags, v_entry.eflags);
+            assert_eq!(p_entry.uncomp_size, v_entry.uncomp_size);
+            assert_eq!(
+                p_entry.payload, v_entry.payload,
+                "DATA\\PHYSICS entry `{}` must remain byte-identical to vanilla",
+                v_entry.name
+            );
+        }
     }
 
     #[test]

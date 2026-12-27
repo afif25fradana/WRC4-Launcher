@@ -44,9 +44,13 @@ export function syncGameTweaksFormFromDraft(): void {
   dom.tweakNoMotionBlur.checked = d.disableMotionBlur;
   dom.tweakNoLensFlare.checked = d.disableLensFlare;
   dom.tweakNoVignetting.checked = d.disableVignetting;
+  dom.tweakNoGrass.checked = d.disableGroundGrass;
   for (const radio of dom.tweakShadowRadios) {
     radio.checked = radio.value === d.shadowQuality;
   }
+  dom.tweakReflectionsQuality.value = d.reflectionsQuality;
+  dom.tweakCockpitFov.value = d.cockpitFov;
+  dom.tweakCockpitInertia.value = d.cockpitHeadInertia;
 }
 
 export function readGameTweaksFromForm(): GameTweaksConfig {
@@ -61,7 +65,11 @@ export function readGameTweaksFromForm(): GameTweaksConfig {
     disableMotionBlur: dom.tweakNoMotionBlur.checked,
     disableLensFlare: dom.tweakNoLensFlare.checked,
     disableVignetting: dom.tweakNoVignetting.checked,
+    disableGroundGrass: dom.tweakNoGrass.checked,
     shadowQuality: checkedShadow ? checkedShadow.value : "Stock",
+    reflectionsQuality: dom.tweakReflectionsQuality.value,
+    cockpitFov: dom.tweakCockpitFov.value,
+    cockpitHeadInertia: dom.tweakCockpitInertia.value,
   });
 }
 
@@ -224,6 +232,10 @@ export function renderGameTweaksView(): void {
     dom.tweakNoMotionBlur,
     dom.tweakNoLensFlare,
     dom.tweakNoVignetting,
+    dom.tweakNoGrass,
+    dom.tweakReflectionsQuality,
+    dom.tweakCockpitFov,
+    dom.tweakCockpitInertia,
   ]) {
     input.disabled = controlsDisabled;
   }

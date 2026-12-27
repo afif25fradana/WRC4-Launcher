@@ -228,7 +228,11 @@ export function areGameTweaksEqual(
     left.disableVignetting === right.disableVignetting &&
     left.shadowQuality === right.shadowQuality &&
     left.disableWaterDrops === right.disableWaterDrops &&
-    left.cleanCar === right.cleanCar
+    left.cleanCar === right.cleanCar &&
+    left.disableGroundGrass === right.disableGroundGrass &&
+    left.reflectionsQuality === right.reflectionsQuality &&
+    left.cockpitFov === right.cockpitFov &&
+    left.cockpitHeadInertia === right.cockpitHeadInertia
   );
 }
 

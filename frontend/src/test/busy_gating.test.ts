@@ -208,7 +208,11 @@ function collectGatedControls(): Record<string, DisableableControl[]> {
       dom.tweakNoMotionBlur,
       dom.tweakNoLensFlare,
       dom.tweakNoVignetting,
+      dom.tweakNoGrass,
       ...dom.tweakShadowRadios,
+      dom.tweakReflectionsQuality,
+      dom.tweakCockpitFov,
+      dom.tweakCockpitInertia,
       dom.btnApplyTweaks,
       dom.btnDiscardTweaks,
       dom.btnResetTweaks,
@@ -240,7 +244,7 @@ function assertAllDisabledState(expectedDisabled: boolean): void {
 }
 
 describe("busy gating across all 5 tabs and shell chrome", () => {
-  it("disables all gated controls under busy.launch and busy.stagingTarget, and enables them when idle", () => {
+  it("disables all gated controls under busy.launch, busy.stagingTarget, and busy.gameTweaks, and enables them when idle", () => {
     mountIndexHtml();
     hydrateFullReadyState();
 
@@ -257,6 +261,11 @@ describe("busy gating across all 5 tabs and shell chrome", () => {
     assertAllDisabledState(true);
 
     state.busy.stagingTarget = null;
+    state.busy.gameTweaks = true;
+    renderAll();
+    assertAllDisabledState(true);
+
+    state.busy.gameTweaks = false;
     renderAll();
     assertAllDisabledState(false);
   });

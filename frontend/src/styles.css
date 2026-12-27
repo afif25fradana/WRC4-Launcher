@@ -473,6 +473,7 @@ body {
 
 .main-area {
   padding: 18px 22px 20px;
+  scroll-padding-bottom: 84px;
   overflow-y: auto;
   overflow-x: hidden;
   display: flex;
@@ -1911,6 +1912,7 @@ body {
 @media (max-width: 880px) {
   .main-area {
     padding: 16px 16px 18px;
+    scroll-padding-bottom: 132px;
   }
 
   .play-split,
@@ -2079,7 +2081,9 @@ body {
   .pill-btn:disabled,
   .segmented-radio-opt:has(input:disabled),
   .segmented-option:has(input:disabled),
-  .radio-option:has(input:disabled) {
+  .radio-option:has(input:disabled),
+  .select-input:disabled,
+  .text-input:disabled {
     border-color: GrayText;
     color: GrayText;
     background: Canvas;

@@ -511,6 +511,10 @@ export function bindEvents(): void {
   }
 
   const onTweakDraftChange = (): void => {
+    if (hasAnyBusyOperation(state)) {
+      return;
+    }
+    state.notices.gameTweaks = null;
     state.gameTweaksDraft = readGameTweaksFromForm();
     syncGameTweaksFormFromDraft();
     emitChange();
@@ -524,6 +528,10 @@ export function bindEvents(): void {
     dom.tweakNoMotionBlur,
     dom.tweakNoLensFlare,
     dom.tweakNoVignetting,
+    dom.tweakNoGrass,
+    dom.tweakReflectionsQuality,
+    dom.tweakCockpitFov,
+    dom.tweakCockpitInertia,
     ...dom.tweakShadowRadios,
   ]) {
     input.addEventListener("change", onTweakDraftChange);

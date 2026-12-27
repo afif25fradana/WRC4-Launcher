@@ -2,12 +2,15 @@ import { MIX_TARGET_LABELS } from "./constants.ts";
 import type {
   ActiveWrapper,
   BadgeMeta,
+  CockpitFovPreset,
+  CockpitHeadInertiaPreset,
   DataMixBaseSource,
   DeployMode,
   GameDirSource,
   GameTweaksConfig,
   GameTweaksStatus,
   PostLaunchBehavior,
+  ReflectionsQualityPreset,
   ShadowQualityPreset,
   VulkanGpuInfo,
 } from "../ipc/types.ts";
@@ -154,10 +157,35 @@ function isValidShadowQuality(value: unknown): value is ShadowQualityPreset {
   return value === "Off" || value === "Low" || value === "Stock" || value === "High";
 }
 
+function isValidReflectionsQuality(value: unknown): value is ReflectionsQualityPreset {
+  return value === "Stock" || value === "Performance";
+}
+
+function isValidCockpitFov(value: unknown): value is CockpitFovPreset {
+  return value === "Stock" || value === "Wide" || value === "ExtraWide";
+}
+
+function isValidCockpitHeadInertia(value: unknown): value is CockpitHeadInertiaPreset {
+  return value === "Stock" || value === "Dynamic";
+}
+
 export function normalizeGameTweaksConfig(raw: unknown): GameTweaksConfig {
   const src = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const shadow: ShadowQualityPreset = isValidShadowQuality(src.shadowQuality)
     ? src.shadowQuality
+    : "Stock";
+  const reflectionsQuality: ReflectionsQualityPreset = isValidReflectionsQuality(
+    src.reflectionsQuality
+  )
+    ? src.reflectionsQuality
+    : "Stock";
+  const cockpitFov: CockpitFovPreset = isValidCockpitFov(src.cockpitFov)
+    ? src.cockpitFov
+    : "Stock";
+  const cockpitHeadInertia: CockpitHeadInertiaPreset = isValidCockpitHeadInertia(
+    src.cockpitHeadInertia
+  )
+    ? src.cockpitHeadInertia
     : "Stock";
   const disableMotionBlur = Boolean(src.disableMotionBlur);
   const disableBloom = Boolean(src.disableBloom) || disableMotionBlur;
@@ -171,6 +199,10 @@ export function normalizeGameTweaksConfig(raw: unknown): GameTweaksConfig {
     shadowQuality: shadow,
     disableWaterDrops: Boolean(src.disableWaterDrops),
     cleanCar: Boolean(src.cleanCar),
+    disableGroundGrass: Boolean(src.disableGroundGrass),
+    reflectionsQuality,
+    cockpitFov,
+    cockpitHeadInertia,
   };
 }
 
@@ -185,7 +217,11 @@ export function countActiveGameTweaks(cfg: Partial<GameTweaksConfig> | null | un
     Number(c.disableVignetting) +
     Number(c.shadowQuality !== "Stock") +
     Number(c.disableWaterDrops) +
-    Number(c.cleanCar)
+    Number(c.cleanCar) +
+    Number(c.disableGroundGrass) +
+    Number(c.reflectionsQuality !== "Stock") +
+    Number(c.cockpitFov !== "Stock") +
+    Number(c.cockpitHeadInertia !== "Stock")
   );
 }
 

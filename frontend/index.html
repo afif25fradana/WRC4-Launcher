@@ -819,7 +819,7 @@
 
             <div class="surface">
               <div class="section-head">
-                <h2 class="section-title">Post-processing and shadows</h2>
+                <h2 class="section-title">Graphics, shadows &amp; world</h2>
               </div>
               <div class="tweaks-postfx-grid">
                 <div class="tweak-option">
@@ -857,6 +857,13 @@
                   </label>
                   <span class="field-hint" id="tweak-no-vignetting-hint">Removes darkened screen edge vignette.</span>
                 </div>
+                <div class="tweak-option">
+                  <label class="checkbox-row" for="tweak-no-grass">
+                    <input type="checkbox" id="tweak-no-grass" name="disableGroundGrass" aria-describedby="tweak-no-grass-hint" />
+                    <span>Disable ground grass</span>
+                  </label>
+                  <span class="field-hint" id="tweak-no-grass-hint">Omits ground grass clutter while keeping trees and bushes intact.</span>
+                </div>
               </div>
 
               <fieldset class="segmented-fieldset" id="tweak-shadow-fieldset" aria-describedby="tweak-shadow-hint">
@@ -883,6 +890,42 @@
                   Off disables dynamic car/object shadows only; baked track lightmaps remain. Low = 896×448, Stock = 1792×896, High = 2048×1024.
                 </p>
               </fieldset>
+
+              <div class="section-divider" aria-hidden="true"></div>
+
+              <div class="field">
+                <label class="field-label" for="tweak-reflections-quality">Reflections &amp; mirror quality</label>
+                <select id="tweak-reflections-quality" name="reflectionsQuality" class="select-input" aria-describedby="tweak-reflections-hint">
+                  <option value="Stock">Stock</option>
+                  <option value="Performance">Performance</option>
+                </select>
+                <span class="field-hint" id="tweak-reflections-hint">Performance halves environment cube-map and rear-view mirror render target resolutions.</span>
+              </div>
+            </div>
+
+            <div class="surface">
+              <div class="section-head">
+                <h2 class="section-title">Cockpit camera</h2>
+              </div>
+              <div class="two-col-equal">
+                <div class="field">
+                  <label class="field-label" for="tweak-cockpit-fov">Cockpit field of view</label>
+                  <select id="tweak-cockpit-fov" name="cockpitFov" class="select-input" aria-describedby="tweak-cockpit-fov-hint">
+                    <option value="Stock">Stock (60°–75°)</option>
+                    <option value="Wide">Wide (66°–85°)</option>
+                    <option value="ExtraWide">Extra Wide (70°–90°)</option>
+                  </select>
+                  <span class="field-hint" id="tweak-cockpit-fov-hint">Widens interior cockpit cameras without changing bonnet or chase views.</span>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="tweak-cockpit-inertia">Cockpit head inertia</label>
+                  <select id="tweak-cockpit-inertia" name="cockpitHeadInertia" class="select-input" aria-describedby="tweak-cockpit-inertia-hint">
+                    <option value="Stock">Stock (0.47)</option>
+                    <option value="Dynamic">Dynamic (0.75)</option>
+                  </select>
+                  <span class="field-hint" id="tweak-cockpit-inertia-hint">Increases cockpit camera head-motion response under acceleration and braking.</span>
+                </div>
+              </div>
             </div>
 
             <details id="tweaks-details" class="tweaks-details surface">
@@ -893,7 +936,7 @@
                     <dt>Allowed .BML files</dt>
                     <dd>
                       <span class="mono path-text">
-                        DATA\FSM\INITPHASE.BML, DATA\RENDERPIPELINE_GAMEWORLD.BML, DATA\RENDERTARGETCONFIGURATION.BML, DATA\DIRTPROPERTIES.BML (DATA\PHYSICS\* untouched)
+                        DATA\FSM\INITPHASE.BML, DATA\RENDERPIPELINE_GAMEWORLD.BML, DATA\RENDERTARGETCONFIGURATION.BML, DATA\DIRTPROPERTIES.BML, DATA\CAMERAS\CAMERAS.BML (DATA\PHYSICS\* untouched)
                       </span>
                     </dd>
                   </div>

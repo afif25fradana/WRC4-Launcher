@@ -1,14 +1,54 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(),
+}));
+
+import { invoke } from "@tauri-apps/api/core";
 import indexHtml from "../../index.html?raw";
 import { DEFAULT_GAME_TWEAKS } from "../core/constants.ts";
 import { areGameTweaksEqual, isGameTweaksDirty } from "../core/domain.ts";
 import { countActiveGameTweaks, normalizeGameTweaksConfig } from "../core/format.ts";
 import { cacheDom, getDom } from "../dom/cache.ts";
+import { setPill } from "../dom/helpers.ts";
 import { renderStagingView } from "../features/mods.ts";
 import { renderPlayView } from "../features/play.ts";
-import { renderGameTweaksView } from "../features/tweaks.ts";
+import {
+  handleApplyGameTweaks,
+  handleDiscardGameTweaks,
+  handleResetGameTweaks,
+  readGameTweaksFromForm,
+  renderGameTweaksView,
+  syncGameTweaksFormFromDraft,
+} from "../features/tweaks.ts";
 import { state } from "../state/store.ts";
-import type { EnvironmentStatus, GameTweaksStatus, StagingStatus } from "../ipc/types.ts";
+import type {
+  EnvironmentStatus,
+  GameTweaksConfig,
+  GameTweaksStatus,
+  StagingStatus,
+} from "../ipc/types.ts";
+
+const mockInvoke = vi.mocked(invoke);
+
+beforeEach(() => {
+  mockInvoke.mockReset();
+});
+
+function stubDialogMethods(dialog: HTMLDialogElement): void {
+  Object.defineProperty(dialog, "showModal", {
+    configurable: true,
+    value: () => {
+      dialog.setAttribute("open", "");
+    },
+  });
+  Object.defineProperty(dialog, "close", {
+    configurable: true,
+    value: () => {
+      dialog.removeAttribute("open");
+    },
+  });
+}
 
 function mountIndexHtml(): void {
   const parsed = new DOMParser().parseFromString(indexHtml, "text/html");
@@ -69,14 +109,67 @@ function makeStagingStatus(overrides?: Partial<StagingStatus>): StagingStatus {
 }
 
 describe("game tweaks domain helpers", () => {
-  it("normalizes invalid or missing shadowQuality to Stock and coerces booleans", () => {
+  it("normalizes literal 9-key v0.3.x payloads and coerces invalid presets to Stock without false dirty state", () => {
+    const legacyV03Payload = {
+      skipIntro: false,
+      disableBloom: false,
+      disableDof: false,
+      disableMotionBlur: false,
+      disableLensFlare: false,
+      disableVignetting: false,
+      shadowQuality: "Stock",
+      disableWaterDrops: false,
+      cleanCar: false,
+    };
+    const normalizedLegacy = normalizeGameTweaksConfig(legacyV03Payload);
+    expect(normalizedLegacy).toEqual({
+      ...legacyV03Payload,
+      disableGroundGrass: false,
+      reflectionsQuality: "Stock",
+      cockpitFov: "Stock",
+      cockpitHeadInertia: "Stock",
+    });
+    expect(normalizedLegacy).toEqual(DEFAULT_GAME_TWEAKS);
+
+    state.gameTweaks = makeTweaksStatus({
+      appliedTweaks: legacyV03Payload as unknown as GameTweaksConfig,
+    });
+    state.gameTweaksDraft = structuredClone(DEFAULT_GAME_TWEAKS);
+    expect(isGameTweaksDirty(state)).toBe(false);
+
     expect(normalizeGameTweaksConfig(null)).toEqual(DEFAULT_GAME_TWEAKS);
-    expect(normalizeGameTweaksConfig({ shadowQuality: "Ultra", skipIntro: 1 })).toEqual({
+    expect(
+      normalizeGameTweaksConfig({
+        shadowQuality: "Ultra",
+        reflectionsQuality: "High",
+        cockpitFov: "Fixed",
+        cockpitHeadInertia: "Locked",
+        skipIntro: 1,
+        disableGroundGrass: 1,
+      })
+    ).toEqual({
       ...DEFAULT_GAME_TWEAKS,
       skipIntro: true,
+      disableGroundGrass: true,
       shadowQuality: "Stock",
+      reflectionsQuality: "Stock",
+      cockpitFov: "Stock",
+      cockpitHeadInertia: "Stock",
     });
-    expect(normalizeGameTweaksConfig({ shadowQuality: "High" }).shadowQuality).toBe("High");
+    expect(
+      normalizeGameTweaksConfig({
+        shadowQuality: "High",
+        reflectionsQuality: "Performance",
+        cockpitFov: "ExtraWide",
+        cockpitHeadInertia: "Dynamic",
+      })
+    ).toEqual({
+      ...DEFAULT_GAME_TWEAKS,
+      shadowQuality: "High",
+      reflectionsQuality: "Performance",
+      cockpitFov: "ExtraWide",
+      cockpitHeadInertia: "Dynamic",
+    });
   });
 
   it("compares normalized configs with areGameTweaksEqual", () => {
@@ -85,11 +178,44 @@ describe("game tweaks domain helpers", () => {
     ).toBe(true);
     expect(areGameTweaksEqual({ cleanCar: true }, DEFAULT_GAME_TWEAKS)).toBe(false);
     expect(areGameTweaksEqual({ shadowQuality: "Low" }, { shadowQuality: "High" })).toBe(false);
+    expect(areGameTweaksEqual({ cockpitFov: "Wide" }, DEFAULT_GAME_TWEAKS)).toBe(false);
+    expect(areGameTweaksEqual({ cockpitHeadInertia: "Dynamic" }, DEFAULT_GAME_TWEAKS)).toBe(false);
+    expect(areGameTweaksEqual({ reflectionsQuality: "Performance" }, DEFAULT_GAME_TWEAKS)).toBe(false);
+    expect(areGameTweaksEqual({ disableGroundGrass: true }, DEFAULT_GAME_TWEAKS)).toBe(false);
   });
 
-  it("counts active tweaks including non-Stock shadowQuality", () => {
+  it("counts active tweaks and detects dirty state across every one of the 13 fields", () => {
     expect(countActiveGameTweaks(DEFAULT_GAME_TWEAKS)).toBe(0);
-    expect(countActiveGameTweaks({ skipIntro: true, shadowQuality: "Low" })).toBe(2);
+
+    const singleFieldCases: Array<{
+      name: string;
+      patch: Partial<GameTweaksConfig>;
+      expectedCount: number;
+    }> = [
+      { name: "skipIntro", patch: { skipIntro: true }, expectedCount: 1 },
+      { name: "disableBloom", patch: { disableBloom: true }, expectedCount: 1 },
+      { name: "disableDof", patch: { disableDof: true }, expectedCount: 1 },
+      { name: "disableMotionBlur", patch: { disableMotionBlur: true }, expectedCount: 2 },
+      { name: "disableLensFlare", patch: { disableLensFlare: true }, expectedCount: 1 },
+      { name: "disableVignetting", patch: { disableVignetting: true }, expectedCount: 1 },
+      { name: "shadowQuality", patch: { shadowQuality: "Low" }, expectedCount: 1 },
+      { name: "disableWaterDrops", patch: { disableWaterDrops: true }, expectedCount: 1 },
+      { name: "cleanCar", patch: { cleanCar: true }, expectedCount: 1 },
+      { name: "disableGroundGrass", patch: { disableGroundGrass: true }, expectedCount: 1 },
+      { name: "reflectionsQuality", patch: { reflectionsQuality: "Performance" }, expectedCount: 1 },
+      { name: "cockpitFov", patch: { cockpitFov: "Wide" }, expectedCount: 1 },
+      { name: "cockpitHeadInertia", patch: { cockpitHeadInertia: "Dynamic" }, expectedCount: 1 },
+    ];
+
+    state.gameTweaks = makeTweaksStatus({ appliedTweaks: structuredClone(DEFAULT_GAME_TWEAKS) });
+    for (const tc of singleFieldCases) {
+      const cfg = normalizeGameTweaksConfig({ ...DEFAULT_GAME_TWEAKS, ...tc.patch });
+      expect(countActiveGameTweaks(cfg), tc.name).toBe(tc.expectedCount);
+      expect(areGameTweaksEqual(cfg, DEFAULT_GAME_TWEAKS), tc.name).toBe(false);
+      state.gameTweaksDraft = cfg;
+      expect(isGameTweaksDirty(state), tc.name).toBe(true);
+    }
+
     expect(
       countActiveGameTweaks({
         skipIntro: true,
@@ -101,8 +227,223 @@ describe("game tweaks domain helpers", () => {
         shadowQuality: "Off",
         disableWaterDrops: true,
         cleanCar: true,
+        disableGroundGrass: true,
+        reflectionsQuality: "Performance",
+        cockpitFov: "ExtraWide",
+        cockpitHeadInertia: "Dynamic",
       })
-    ).toBe(9);
+    ).toBe(13);
+  });
+});
+
+describe("game tweaks form round-trip, lifecycle handlers, telemetry copy, and setPill guard", () => {
+  it("round-trips all 13 controls between syncGameTweaksFormFromDraft and readGameTweaksFromForm", () => {
+    mountIndexHtml();
+    const dom = getDom();
+
+    const allActive: GameTweaksConfig = {
+      skipIntro: true,
+      disableBloom: true,
+      disableDof: true,
+      disableMotionBlur: true,
+      disableLensFlare: true,
+      disableVignetting: true,
+      shadowQuality: "Low",
+      disableWaterDrops: true,
+      cleanCar: true,
+      disableGroundGrass: true,
+      reflectionsQuality: "Performance",
+      cockpitFov: "ExtraWide",
+      cockpitHeadInertia: "Dynamic",
+    };
+    state.gameTweaksDraft = structuredClone(allActive);
+    syncGameTweaksFormFromDraft();
+
+    expect(dom.tweakNoGrass.checked).toBe(true);
+    expect(dom.tweakReflectionsQuality.value).toBe("Performance");
+    expect(dom.tweakCockpitFov.value).toBe("ExtraWide");
+    expect(dom.tweakCockpitInertia.value).toBe("Dynamic");
+    expect(readGameTweaksFromForm()).toEqual(allActive);
+
+    const partial: GameTweaksConfig = {
+      ...DEFAULT_GAME_TWEAKS,
+      shadowQuality: "High",
+      cockpitFov: "Wide",
+    };
+    state.gameTweaksDraft = structuredClone(partial);
+    syncGameTweaksFormFromDraft();
+
+    expect(dom.tweakNoGrass.checked).toBe(false);
+    expect(dom.tweakReflectionsQuality.value).toBe("Stock");
+    expect(dom.tweakCockpitFov.value).toBe("Wide");
+    expect(dom.tweakCockpitInertia.value).toBe("Stock");
+    expect(readGameTweaksFromForm()).toEqual(partial);
+  });
+
+  it("handles handleApplyGameTweaks success and error paths with 13-field payload", async () => {
+    mountIndexHtml();
+    const dom = getDom();
+    state.env = makeEnv();
+    state.gameTweaks = makeTweaksStatus();
+
+    const targetTweaks: GameTweaksConfig = {
+      ...DEFAULT_GAME_TWEAKS,
+      disableGroundGrass: true,
+      reflectionsQuality: "Performance",
+      cockpitFov: "Wide",
+      cockpitHeadInertia: "Dynamic",
+    };
+    state.gameTweaksDraft = structuredClone(targetTweaks);
+    syncGameTweaksFormFromDraft();
+
+    const appliedStatus = makeTweaksStatus({
+      appliedTweaks: targetTweaks,
+      hasActiveTweaks: true,
+      liveState: "Tweaked",
+      deployMode: "Hardlink",
+      shaDataMixWarning: true,
+    });
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "apply_game_tweaks") return Promise.resolve(appliedStatus);
+      if (cmd === "get_staging_status") return Promise.resolve(makeStagingStatus());
+      return Promise.reject(new Error(`Unexpected command: ${cmd}`));
+    });
+
+    await handleApplyGameTweaks();
+
+    expect(mockInvoke).toHaveBeenCalledWith("apply_game_tweaks", { tweaks: targetTweaks });
+    expect(state.gameTweaks).toEqual(appliedStatus);
+    expect(state.gameTweaksDraft).toEqual(targetTweaks);
+    expect(state.busy.gameTweaks).toBe(false);
+    expect(state.notices.gameTweaks?.tone).toBe("ok");
+    expect(state.notices.gameTweaks?.text).toContain("4 tweaks");
+
+    mockInvoke.mockRejectedValueOnce({
+      code: "MIX_PATCH_FAILED",
+      message: "Patch failed",
+      detail: "missing node",
+      recoverable: true,
+    });
+    dom.tweakCockpitFov.value = "ExtraWide";
+    await handleApplyGameTweaks();
+    expect(state.busy.gameTweaks).toBe(false);
+    expect(state.notices.gameTweaks?.tone).toBe("err");
+  });
+
+  it("handles handleDiscardGameTweaks by reverting form and draft to appliedTweaks", () => {
+    mountIndexHtml();
+    const dom = getDom();
+    state.env = makeEnv();
+    const applied: GameTweaksConfig = {
+      ...DEFAULT_GAME_TWEAKS,
+      cockpitFov: "Wide",
+    };
+    state.gameTweaks = makeTweaksStatus({
+      appliedTweaks: applied,
+      hasActiveTweaks: true,
+      liveState: "Tweaked",
+    });
+    state.gameTweaksDraft = {
+      ...applied,
+      disableGroundGrass: true,
+      reflectionsQuality: "Performance",
+      cockpitHeadInertia: "Dynamic",
+    };
+    syncGameTweaksFormFromDraft();
+
+    handleDiscardGameTweaks();
+
+    expect(state.gameTweaksDraft).toEqual(applied);
+    expect(dom.tweakNoGrass.checked).toBe(false);
+    expect(dom.tweakReflectionsQuality.value).toBe("Stock");
+    expect(dom.tweakCockpitFov.value).toBe("Wide");
+    expect(dom.tweakCockpitInertia.value).toBe("Stock");
+    expect(state.notices.gameTweaks?.tone).toBe("info");
+  });
+
+  it("handles handleResetGameTweaks cancel and confirm paths", async () => {
+    mountIndexHtml();
+    const dom = getDom();
+    stubDialogMethods(dom.confirmDialog);
+    state.env = makeEnv();
+    state.gameTweaks = makeTweaksStatus({
+      appliedTweaks: { ...DEFAULT_GAME_TWEAKS, cockpitFov: "ExtraWide" },
+      hasActiveTweaks: true,
+      liveState: "Tweaked",
+    });
+    state.gameTweaksDraft = structuredClone(state.gameTweaks.appliedTweaks);
+    syncGameTweaksFormFromDraft();
+
+    const cancelPromise = handleResetGameTweaks();
+    dom.dialogCancelBtn.click();
+    await cancelPromise;
+    expect(mockInvoke).not.toHaveBeenCalled();
+
+    const vanillaStatus = makeTweaksStatus();
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "reset_game_tweaks") return Promise.resolve(vanillaStatus);
+      if (cmd === "get_staging_status") return Promise.resolve(makeStagingStatus());
+      return Promise.reject(new Error(`Unexpected command: ${cmd}`));
+    });
+
+    const confirmPromise = handleResetGameTweaks();
+    dom.dialogConfirmBtn.click();
+    await confirmPromise;
+
+    expect(mockInvoke).toHaveBeenCalledWith("reset_game_tweaks", {});
+    expect(state.gameTweaks).toEqual(vanillaStatus);
+    expect(state.gameTweaksDraft).toEqual(DEFAULT_GAME_TWEAKS);
+    expect(dom.tweakCockpitFov.value).toBe("Stock");
+    expect(state.busy.gameTweaks).toBe(false);
+    expect(state.notices.gameTweaks?.tone).toBe("ok");
+  });
+
+  it("lists all 5 allowlisted BML files including CAMERAS.BML in #tweaks-details", () => {
+    mountIndexHtml();
+    const detailsText = document.getElementById("tweaks-details")?.textContent ?? "";
+    expect(detailsText).toContain("DATA\\FSM\\INITPHASE.BML");
+    expect(detailsText).toContain("DATA\\RENDERPIPELINE_GAMEWORLD.BML");
+    expect(detailsText).toContain("DATA\\RENDERTARGETCONFIGURATION.BML");
+    expect(detailsText).toContain("DATA\\DIRTPROPERTIES.BML");
+    expect(detailsText).toContain("DATA\\CAMERAS\\CAMERAS.BML");
+  });
+
+  it("guards setPill against redundant DOM mutations when label and tone are unchanged", () => {
+    const pill = document.createElement("span");
+    setPill(pill, "Applied (2)", "ok");
+    expect(pill.className).toBe("pill pill-ok");
+    expect(pill.textContent).toBe("Applied (2)");
+
+    const classSetter = vi.fn();
+    const textSetter = vi.fn();
+    let currentClass = pill.className;
+    let currentText = pill.textContent;
+    Object.defineProperty(pill, "className", {
+      configurable: true,
+      get: () => currentClass,
+      set: (value: string) => {
+        classSetter(value);
+        currentClass = value;
+      },
+    });
+    Object.defineProperty(pill, "textContent", {
+      configurable: true,
+      get: () => currentText,
+      set: (value: string) => {
+        textSetter(value);
+        currentText = value;
+      },
+    });
+
+    setPill(pill, "Applied (2)", "ok");
+    expect(classSetter).not.toHaveBeenCalled();
+    expect(textSetter).not.toHaveBeenCalled();
+
+    setPill(pill, "Pending changes", "warn");
+    expect(classSetter).toHaveBeenCalledTimes(1);
+    expect(textSetter).toHaveBeenCalledTimes(1);
+    expect(pill.className).toBe("pill pill-warn");
+    expect(pill.textContent).toBe("Pending changes");
   });
 });
 
