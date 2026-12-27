@@ -300,6 +300,7 @@ pub enum CockpitHeadInertiaPreset {
     #[default]
     Stock,
     Dynamic,
+    Aggressive,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -896,12 +897,23 @@ mod tests {
         for (preset, expected) in [
             (CockpitHeadInertiaPreset::Stock, "Stock"),
             (CockpitHeadInertiaPreset::Dynamic, "Dynamic"),
+            (CockpitHeadInertiaPreset::Aggressive, "Aggressive"),
         ] {
-            assert_eq!(
-                serde_json::to_value(preset).expect("inertia preset"),
-                json!(expected)
-            );
+            let val = serde_json::to_value(preset).expect("inertia preset");
+            assert_eq!(val, json!(expected));
+            let decoded: CockpitHeadInertiaPreset =
+                serde_json::from_value(val).expect("roundtrip inertia preset");
+            assert_eq!(decoded, preset);
         }
+        let aggressive_cfg: GameTweaksConfig =
+            serde_json::from_str(r#"{"cockpitHeadInertia":"Aggressive"}"#)
+                .expect("deserialize Aggressive cockpitHeadInertia");
+        assert_eq!(
+            aggressive_cfg.cockpit_head_inertia,
+            CockpitHeadInertiaPreset::Aggressive
+        );
+        assert!(!aggressive_cfg.is_vanilla());
+        assert_eq!(aggressive_cfg.active_count(), 1);
         for (preset, expected) in [
             (ReflectionsQualityPreset::Stock, "Stock"),
             (ReflectionsQualityPreset::Performance, "Performance"),

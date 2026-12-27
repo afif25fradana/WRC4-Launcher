@@ -166,7 +166,7 @@ function isValidCockpitFov(value: unknown): value is CockpitFovPreset {
 }
 
 function isValidCockpitHeadInertia(value: unknown): value is CockpitHeadInertiaPreset {
-  return value === "Stock" || value === "Dynamic";
+  return value === "Stock" || value === "Dynamic" || value === "Aggressive";
 }
 
 export function normalizeGameTweaksConfig(raw: unknown): GameTweaksConfig {

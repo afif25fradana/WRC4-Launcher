@@ -170,6 +170,14 @@ describe("game tweaks domain helpers", () => {
       cockpitFov: "ExtraWide",
       cockpitHeadInertia: "Dynamic",
     });
+    expect(
+      normalizeGameTweaksConfig({
+        cockpitHeadInertia: "Aggressive",
+      })
+    ).toEqual({
+      ...DEFAULT_GAME_TWEAKS,
+      cockpitHeadInertia: "Aggressive",
+    });
   });
 
   it("compares normalized configs with areGameTweaksEqual", () => {
@@ -215,6 +223,14 @@ describe("game tweaks domain helpers", () => {
       state.gameTweaksDraft = cfg;
       expect(isGameTweaksDirty(state), tc.name).toBe(true);
     }
+
+    expect(countActiveGameTweaks(normalizeGameTweaksConfig({ cockpitHeadInertia: "Aggressive" }))).toBe(1);
+    expect(
+      areGameTweaksEqual(
+        normalizeGameTweaksConfig({ cockpitHeadInertia: "Aggressive" }),
+        DEFAULT_GAME_TWEAKS
+      )
+    ).toBe(false);
 
     expect(
       countActiveGameTweaks({
@@ -278,6 +294,18 @@ describe("game tweaks form round-trip, lifecycle handlers, telemetry copy, and s
     expect(dom.tweakCockpitFov.value).toBe("Wide");
     expect(dom.tweakCockpitInertia.value).toBe("Stock");
     expect(readGameTweaksFromForm()).toEqual(partial);
+
+    const aggressive = normalizeGameTweaksConfig({
+      ...DEFAULT_GAME_TWEAKS,
+      cockpitHeadInertia: "Aggressive",
+    });
+    state.gameTweaksDraft = structuredClone(aggressive);
+    syncGameTweaksFormFromDraft();
+    expect(dom.tweakCockpitInertia.value).toBe("Aggressive");
+    expect(readGameTweaksFromForm()).toEqual({
+      ...DEFAULT_GAME_TWEAKS,
+      cockpitHeadInertia: "Aggressive",
+    });
   });
 
   it("handles handleApplyGameTweaks success and error paths with 13-field payload", async () => {
@@ -573,6 +601,56 @@ describe("renderGameTweaksView and play tweaks summary", () => {
     expect(dom.tweakNoBloomHint.textContent).toBe(
       "Also disables dynamic auto-exposure (falls back cleanly to static CLUT lighting)."
     );
+  });
+
+  it("renders updated cockpit camera option labels and toggles ExtraWide inline warning hint", () => {
+    mountIndexHtml();
+    const dom = getDom();
+    state.env = makeEnv();
+    state.gameTweaks = makeTweaksStatus();
+
+    const fovOptions = Array.from(dom.tweakCockpitFov.options).map((opt) => [
+      opt.value,
+      opt.textContent,
+    ]);
+    expect(fovOptions).toEqual([
+      ["Stock", "Stock (60°–75°)"],
+      ["Wide", "Wide (66°–76°)"],
+      ["ExtraWide", "Extra Wide (70°–78°)"],
+    ]);
+
+    const inertiaOptions = Array.from(dom.tweakCockpitInertia.options).map((opt) => [
+      opt.value,
+      opt.textContent,
+    ]);
+    expect(inertiaOptions).toEqual([
+      ["Stock", "Stock (0.47)"],
+      ["Dynamic", "Dynamic (0.75)"],
+      ["Aggressive", "Aggressive (1.0)"],
+    ]);
+
+    const fovHint = document.getElementById("tweak-cockpit-fov-hint");
+    expect(fovHint).not.toBeNull();
+    expect(fovHint?.getAttribute("aria-live")).toBe("polite");
+
+    const defaultHint = "Widens interior cockpit cameras without changing bonnet or chase views.";
+    const extraWideHint =
+      "Values above 76° can expose bottom-right terrain clipping on some cockpits.";
+
+    state.gameTweaksDraft = { ...DEFAULT_GAME_TWEAKS, cockpitFov: "Stock" };
+    renderGameTweaksView();
+    expect(fovHint?.textContent).toBe(defaultHint);
+    expect(fovHint?.classList.contains("field-hint-warn")).toBe(false);
+
+    state.gameTweaksDraft = { ...DEFAULT_GAME_TWEAKS, cockpitFov: "ExtraWide" };
+    renderGameTweaksView();
+    expect(fovHint?.textContent).toBe(extraWideHint);
+    expect(fovHint?.classList.contains("field-hint-warn")).toBe(true);
+
+    state.gameTweaksDraft = { ...DEFAULT_GAME_TWEAKS, cockpitFov: "Wide" };
+    renderGameTweaksView();
+    expect(fovHint?.textContent).toBe(defaultHint);
+    expect(fovHint?.classList.contains("field-hint-warn")).toBe(false);
   });
 });
 

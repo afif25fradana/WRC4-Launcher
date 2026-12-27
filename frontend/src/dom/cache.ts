@@ -162,6 +162,7 @@ export interface DomRefs {
   tweakShadowRadios: HTMLInputElement[];
   tweakReflectionsQuality: HTMLSelectElement;
   tweakCockpitFov: HTMLSelectElement;
+  tweakCockpitFovHint: HTMLElement;
   tweakCockpitInertia: HTMLSelectElement;
   tweaksDeployMode: HTMLElement;
   tweaksLiveSha: HTMLElement;
@@ -412,6 +413,7 @@ export function cacheDom(): DomRefs {
     tweakShadowRadios: queryElements('input[name="tweakShadowQuality"]', HTMLInputElement),
     tweakReflectionsQuality: mustGet("tweak-reflections-quality", HTMLSelectElement),
     tweakCockpitFov: mustGet("tweak-cockpit-fov", HTMLSelectElement),
+    tweakCockpitFovHint: mustGetElement("tweak-cockpit-fov-hint"),
     tweakCockpitInertia: mustGet("tweak-cockpit-inertia", HTMLSelectElement),
     tweaksDeployMode: mustGetElement("tweaks-deploy-mode"),
     tweaksLiveSha: mustGetElement("tweaks-live-sha"),

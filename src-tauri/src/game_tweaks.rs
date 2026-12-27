@@ -443,8 +443,8 @@ fn mutate_single_cockpit_camera(
 ) -> Result<(), LauncherError> {
     if tweaks.cockpit_fov != CockpitFovPreset::Stock {
         let (min_focal, max_focal) = match tweaks.cockpit_fov {
-            CockpitFovPreset::Wide => ("66", "85"),
-            CockpitFovPreset::ExtraWide => ("70", "90"),
+            CockpitFovPreset::Wide => ("66", "76"),
+            CockpitFovPreset::ExtraWide => ("70", "78"),
             CockpitFovPreset::Stock => unreachable!(),
         };
         let mut behaviours: Vec<&mut BmlNode> = cam
@@ -507,8 +507,13 @@ fn mutate_single_cockpit_camera(
         behav.set_attr("MaxSpeedFocal", max_focal)?;
     }
 
-    if tweaks.cockpit_head_inertia == CockpitHeadInertiaPreset::Dynamic {
-        cam.set_attr("m_fMovementPercentage", "0.75")?;
+    if tweaks.cockpit_head_inertia != CockpitHeadInertiaPreset::Stock {
+        let movement_pct = match tweaks.cockpit_head_inertia {
+            CockpitHeadInertiaPreset::Dynamic => "0.75",
+            CockpitHeadInertiaPreset::Aggressive => "1.0",
+            CockpitHeadInertiaPreset::Stock => unreachable!(),
+        };
+        cam.set_attr("m_fMovementPercentage", movement_pct)?;
         let mut model_params: Vec<&mut BmlNode> = cam
             .children
             .iter_mut()
@@ -538,7 +543,7 @@ fn mutate_single_cockpit_camera(
                     ),
                 ));
             }
-            params[0].set_attr("m_fMovementPercentage", "0.75")?;
+            params[0].set_attr("m_fMovementPercentage", movement_pct)?;
         }
     }
 
@@ -2176,7 +2181,7 @@ mod tests {
                 .expect("patched BehavSpeedToFocal");
             assert_eq!(p_behav.get_attr("m_bEnabled"), Some("true"));
             assert_eq!(p_behav.get_attr("MinSpeedFocal"), Some("66"));
-            assert_eq!(p_behav.get_attr("MaxSpeedFocal"), Some("85"));
+            assert_eq!(p_behav.get_attr("MaxSpeedFocal"), Some("76"));
             assert_eq!(p_behav.get_attr("MinSpeed"), v_behav.get_attr("MinSpeed"));
             assert_eq!(p_behav.get_attr("MaxSpeed"), v_behav.get_attr("MaxSpeed"));
 
@@ -2274,8 +2279,51 @@ mod tests {
                 .expect("extrawide BehavSpeedToFocal");
             assert_eq!(p_behav.get_attr("m_bEnabled"), Some("true"));
             assert_eq!(p_behav.get_attr("MinSpeedFocal"), Some("70"));
-            assert_eq!(p_behav.get_attr("MaxSpeedFocal"), Some("90"));
+            assert_eq!(p_behav.get_attr("MaxSpeedFocal"), Some("78"));
         }
+
+        // Aggressive head inertia variant on real Build 206910 archive (34 nodes -> "1.0")
+        let all_tweaks_aggressive = GameTweaksConfig {
+            cockpit_head_inertia: CockpitHeadInertiaPreset::Aggressive,
+            ..all_tweaks_wide
+        };
+        let agg_patched =
+            compose_data_mix_bytes(&raw, &all_tweaks_aggressive).expect("compose aggressive");
+        let agg_arch = parse_mix(&agg_patched).expect("re-parse aggressive");
+        verify_post_patch_invariants(&agg_arch).expect("aggressive invariants");
+        let agg_cam_doc = find_bml_entry(&agg_arch, BML_CAMERAS).expect("aggressive cameras");
+        let mut agg_cams = Vec::new();
+        collect_cameras(&agg_cam_doc.root, &mut agg_cams);
+        let mut agg_movement_updated = 0usize;
+        for (target_name, expected_models) in [("COCKPIT_2012", 17usize), ("COCKPIT_2012_NEAR", 15)]
+        {
+            let p_cam = agg_cams
+                .iter()
+                .copied()
+                .find(|c| {
+                    c.get_attr("m_uiClassId") == Some("PhysicCockpitCamera")
+                        && c.get_attr("m_szCameraName") == Some(target_name)
+                })
+                .unwrap_or_else(|| panic!("missing aggressive {target_name}"));
+            assert_eq!(p_cam.get_attr("m_fMovementPercentage"), Some("1.0"));
+            agg_movement_updated += 1;
+            let p_models: Vec<&BmlNode> = p_cam
+                .children
+                .iter()
+                .filter(|c| c.node_type == 1 && c.name == "m_psModelParams")
+                .collect();
+            assert_eq!(p_models.len(), expected_models);
+            for p_mp in &p_models {
+                let p_p = p_mp
+                    .children
+                    .iter()
+                    .find(|c| c.node_type == 1 && c.name == "m_psParams")
+                    .expect("aggressive m_psParams");
+                assert_eq!(p_p.get_attr("m_fMovementPercentage"), Some("1.0"));
+                agg_movement_updated += 1;
+            }
+        }
+        assert_eq!(agg_movement_updated, 34);
 
         // Reflections Performance (5 RTs) + all 8 active RTs Enabled="true"
         let rt_doc = find_bml_entry(&patched_arch, BML_RENDER_TARGETS).expect("render targets");
@@ -2771,7 +2819,7 @@ mod tests {
                     assert_eq!(behav.get_attr("MinSpeed"), Some("10"));
                     assert_eq!(behav.get_attr("MaxSpeed"), Some("160"));
                     assert_eq!(behav.get_attr("MinSpeedFocal"), Some("66"));
-                    assert_eq!(behav.get_attr("MaxSpeedFocal"), Some("85"));
+                    assert_eq!(behav.get_attr("MaxSpeedFocal"), Some("76"));
 
                     let model_params: Vec<&BmlNode> = cam
                         .children
@@ -2819,7 +2867,7 @@ mod tests {
             let behav = &cam.children[0];
             assert_eq!(behav.get_attr("m_bEnabled"), Some("true"));
             assert_eq!(behav.get_attr("MinSpeedFocal"), Some("70"));
-            assert_eq!(behav.get_attr("MaxSpeedFocal"), Some("90"));
+            assert_eq!(behav.get_attr("MaxSpeedFocal"), Some("78"));
         }
 
         // Fail closed when COCKPIT_2012_NEAR is missing
@@ -2849,6 +2897,48 @@ mod tests {
             .expect_err("duplicate COCKPIT_2012 must fail closed");
         assert_eq!(err_dup.code, ErrorCode::MixPatchFailed);
 
+        // Aggressive Head Inertia alone sets 1.0 across all 34 cockpit nodes, leaving FOV and non-cockpit cameras untouched
+        let aggressive = GameTweaksConfig {
+            cockpit_head_inertia: CockpitHeadInertiaPreset::Aggressive,
+            ..GameTweaksConfig::default()
+        };
+        let agg_bytes = compose_data_mix_bytes(&base, &aggressive).expect("compose aggressive");
+        let agg_arch = parse_mix(&agg_bytes).expect("parse aggressive");
+        let agg_cam = find_bml_entry(&agg_arch, BML_CAMERAS).expect("cameras");
+        let mut agg_nodes_updated = 0usize;
+        for cam in &agg_cam.root.children[0].children {
+            match cam.get_attr("m_szCameraName") {
+                Some("COCKPIT_2012" | "COCKPIT_2012_NEAR") => {
+                    assert_eq!(cam.get_attr("m_fMovementPercentage"), Some("1.0"));
+                    assert_eq!(cam.get_attr("m_bLookToApex"), Some("true"));
+                    agg_nodes_updated += 1;
+                    let behav = cam
+                        .children
+                        .iter()
+                        .find(|c| c.get_attr("m_uiClassId") == Some("BehavSpeedToFocal"))
+                        .expect("BehavSpeedToFocal");
+                    assert_eq!(behav.get_attr("m_bEnabled"), Some("false"));
+                    let model_params: Vec<&BmlNode> = cam
+                        .children
+                        .iter()
+                        .filter(|c| c.name == "m_psModelParams")
+                        .collect();
+                    for (idx, mp) in model_params.iter().enumerate() {
+                        let p = &mp.children[0];
+                        assert_eq!(p.get_attr("m_fMovementPercentage"), Some("1.0"));
+                        let expected_pos = format!("0.{idx},0.5,1.0");
+                        assert_eq!(p.get_attr("m_vLocalPos"), Some(expected_pos.as_str()));
+                        agg_nodes_updated += 1;
+                    }
+                }
+                Some("BONNET" | "GROUND" | "3RD_PERS_2012") => {
+                    assert_eq!(cam.get_attr("m_fMovementPercentage"), Some("0.2"));
+                }
+                other => panic!("unexpected camera {other:?}"),
+            }
+        }
+        assert_eq!(agg_nodes_updated, 34);
+
         // Fail closed when m_psModelParams count mismatches for Head Inertia
         let mut bad_models_arch = parse_mix(&base).expect("parse");
         patch_bml_entry(&mut bad_models_arch, BML_CAMERAS, |doc| {
@@ -2857,15 +2947,20 @@ mod tests {
         })
         .expect("pop model param");
         let bad_models_bytes = serialize_mix(&bad_models_arch).expect("serialize");
-        let err_models = compose_data_mix_bytes(
-            &bad_models_bytes,
-            &GameTweaksConfig {
-                cockpit_head_inertia: CockpitHeadInertiaPreset::Dynamic,
-                ..GameTweaksConfig::default()
-            },
-        )
-        .expect_err("wrong m_psModelParams count must fail closed");
-        assert_eq!(err_models.code, ErrorCode::MixPatchFailed);
+        for preset in [
+            CockpitHeadInertiaPreset::Dynamic,
+            CockpitHeadInertiaPreset::Aggressive,
+        ] {
+            let err_models = compose_data_mix_bytes(
+                &bad_models_bytes,
+                &GameTweaksConfig {
+                    cockpit_head_inertia: preset,
+                    ..GameTweaksConfig::default()
+                },
+            )
+            .expect_err("wrong m_psModelParams count must fail closed");
+            assert_eq!(err_models.code, ErrorCode::MixPatchFailed);
+        }
     }
 
     #[test]

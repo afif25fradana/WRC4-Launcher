@@ -912,16 +912,17 @@
                   <label class="field-label" for="tweak-cockpit-fov">Cockpit field of view</label>
                   <select id="tweak-cockpit-fov" name="cockpitFov" class="select-input" aria-describedby="tweak-cockpit-fov-hint">
                     <option value="Stock">Stock (60°–75°)</option>
-                    <option value="Wide">Wide (66°–85°)</option>
-                    <option value="ExtraWide">Extra Wide (70°–90°)</option>
+                    <option value="Wide">Wide (66°–76°)</option>
+                    <option value="ExtraWide">Extra Wide (70°–78°)</option>
                   </select>
-                  <span class="field-hint" id="tweak-cockpit-fov-hint">Widens interior cockpit cameras without changing bonnet or chase views.</span>
+                  <span class="field-hint" id="tweak-cockpit-fov-hint" aria-live="polite">Widens interior cockpit cameras without changing bonnet or chase views.</span>
                 </div>
                 <div class="field">
                   <label class="field-label" for="tweak-cockpit-inertia">Cockpit head inertia</label>
                   <select id="tweak-cockpit-inertia" name="cockpitHeadInertia" class="select-input" aria-describedby="tweak-cockpit-inertia-hint">
                     <option value="Stock">Stock (0.47)</option>
                     <option value="Dynamic">Dynamic (0.75)</option>
+                    <option value="Aggressive">Aggressive (1.0)</option>
                   </select>
                   <span class="field-hint" id="tweak-cockpit-inertia-hint">Increases cockpit camera head-motion response under acceleration and braking.</span>
                 </div>

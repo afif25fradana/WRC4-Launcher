@@ -32,6 +32,10 @@ const DEFAULT_BLOOM_HINT =
   "Also disables dynamic auto-exposure (falls back cleanly to static CLUT lighting).";
 const LOCKED_BLOOM_HINT =
   "Required while Disable motion blur is enabled (prevents pitch-black stage lighting).";
+const DEFAULT_COCKPIT_FOV_HINT =
+  "Widens interior cockpit cameras without changing bonnet or chase views.";
+const EXTRA_WIDE_FOV_HINT =
+  "Values above 76° can expose bottom-right terrain clipping on some cockpits.";
 
 export function syncGameTweaksFormFromDraft(): void {
   const dom = getDom();
@@ -243,6 +247,12 @@ export function renderGameTweaksView(): void {
   dom.tweakNoBloomHint.textContent = draft.disableMotionBlur
     ? LOCKED_BLOOM_HINT
     : DEFAULT_BLOOM_HINT;
+  const isExtraWide = draft.cockpitFov === "ExtraWide";
+  const nextCockpitFovHint = isExtraWide ? EXTRA_WIDE_FOV_HINT : DEFAULT_COCKPIT_FOV_HINT;
+  if (dom.tweakCockpitFovHint.textContent !== nextCockpitFovHint) {
+    dom.tweakCockpitFovHint.textContent = nextCockpitFovHint;
+  }
+  dom.tweakCockpitFovHint.classList.toggle("field-hint-warn", isExtraWide);
   for (const radio of dom.tweakShadowRadios) {
     radio.disabled = controlsDisabled;
   }

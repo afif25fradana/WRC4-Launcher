@@ -1067,6 +1067,10 @@ body {
   color: var(--text-muted);
 }
 
+.field-hint.field-hint-warn {
+  color: var(--amber-text);
+}
+
 .select-input,
 .text-input {
   min-height: 44px;

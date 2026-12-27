@@ -215,7 +215,7 @@ export type ShadowQualityPreset = "Off" | "Low" | "Stock" | "High";
 
 export type CockpitFovPreset = "Stock" | "Wide" | "ExtraWide";
 
-export type CockpitHeadInertiaPreset = "Stock" | "Dynamic";
+export type CockpitHeadInertiaPreset = "Stock" | "Dynamic" | "Aggressive";
 
 export type ReflectionsQualityPreset = "Stock" | "Performance";
 
