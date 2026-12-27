@@ -262,10 +262,25 @@ fn parse_p_core_cpu_set_bytes(bytes: &[u8]) -> Vec<u32> {
         .collect()
 }
 
+fn validate_cpu_set_size_probe(ok: bool, raw_err: Option<i32>) -> Result<(), LauncherError> {
+    if ok || raw_err == Some(ERROR_INSUFFICIENT_BUFFER.0 as i32) {
+        return Ok(());
+    }
+    Err(LauncherError::new(
+        ErrorCode::Win32ApiError,
+        "Failed to query system CPU set buffer size",
+    )
+    .with_detail(format!("OS error: {raw_err:?}")))
+}
+
 fn query_p_core_cpu_set_ids() -> Result<Vec<u32>, LauncherError> {
     let mut required_bytes: u32 = 0;
     // SAFETY: Querying required buffer size for `GetSystemCpuSetInformation`.
-    let _ = unsafe { GetSystemCpuSetInformation(None, 0, &mut required_bytes, None, None) };
+    let first_ok = unsafe { GetSystemCpuSetInformation(None, 0, &mut required_bytes, None, None) };
+    let first_err = (!first_ok.as_bool())
+        .then(|| std::io::Error::last_os_error().raw_os_error())
+        .flatten();
+    validate_cpu_set_size_probe(first_ok.as_bool(), first_err)?;
     if required_bytes == 0 {
         return Ok(Vec::new());
     }
@@ -1118,6 +1133,22 @@ mod tests {
         let mut cpu_bad = vec![0u8; 16];
         cpu_bad[0..4].copy_from_slice(&4u32.to_le_bytes()); // Size < 8
         assert!(parse_p_core_cpu_set_bytes(&cpu_bad).is_empty());
+    }
+
+    #[test]
+    fn validate_cpu_set_size_probe_allows_ok_or_insufficient_buffer() {
+        validate_cpu_set_size_probe(true, None).expect("ok=true allowed");
+        validate_cpu_set_size_probe(true, Some(5)).expect("ok=true ignores stale error");
+        validate_cpu_set_size_probe(false, Some(ERROR_INSUFFICIENT_BUFFER.0 as i32))
+            .expect("ERROR_INSUFFICIENT_BUFFER allowed");
+
+        let err =
+            validate_cpu_set_size_probe(false, Some(5)).expect_err("ERROR_ACCESS_DENIED must fail");
+        assert_eq!(err.code, ErrorCode::Win32ApiError);
+
+        let none_err =
+            validate_cpu_set_size_probe(false, None).expect_err("missing OS error must fail");
+        assert_eq!(none_err.code, ErrorCode::Win32ApiError);
     }
 
     #[test]

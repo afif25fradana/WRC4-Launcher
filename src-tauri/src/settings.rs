@@ -85,13 +85,17 @@ fn read_settings_file(path: &Path) -> Result<Option<String>, LauncherError> {
         MAX_SETTINGS_BYTES,
         ErrorCode::ConfigParseFailed,
     )?;
-    String::from_utf8(bytes).map(Some).map_err(|err| {
+    let mut raw = String::from_utf8(bytes).map_err(|err| {
         LauncherError::new(
             ErrorCode::ConfigParseFailed,
             "settings.json is not valid UTF-8",
         )
         .with_detail(err.to_string())
-    })
+    })?;
+    if raw.starts_with('\u{FEFF}') {
+        raw.drain(..'\u{FEFF}'.len_utf8());
+    }
+    Ok(Some(raw))
 }
 
 pub fn load_from_path(path: &Path) -> Result<LauncherSettings, LauncherError> {
@@ -646,6 +650,34 @@ mod tests {
             ReflectionsQualityPreset::Stock
         );
         assert!(!loaded.last_game_tweaks.disable_ground_grass);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bom_prefixed_settings_json_loads_without_quarantine() {
+        let dir = unique_temp_dir("bom_prefixed");
+        let path = dir.join("settings.json");
+        let mut corrupt_os = OsString::from(path.as_os_str());
+        corrupt_os.push(".corrupt");
+        let corrupt_path = PathBuf::from(corrupt_os);
+
+        std::fs::write(
+            &path,
+            "\u{FEFF}{\"schemaVersion\":1,\"manualGameDir\":\"D:\\\\Games\\\\WRC 4\"}",
+        )
+        .expect("write BOM-prefixed settings");
+
+        let loaded = load_from_path(&path).expect("load_from_path accepts UTF-8 BOM");
+        assert_eq!(loaded.manual_game_dir.as_deref(), Some(r"D:\Games\WRC 4"));
+
+        let recovered = load_or_recover_corrupt_from_path(&path)
+            .expect("load_or_recover_corrupt_from_path accepts UTF-8 BOM");
+        assert_eq!(
+            recovered.manual_game_dir.as_deref(),
+            Some(r"D:\Games\WRC 4")
+        );
+        assert!(!corrupt_path.exists(), "BOM file must not be quarantined");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

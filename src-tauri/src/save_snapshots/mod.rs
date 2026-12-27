@@ -990,7 +990,8 @@ pub(crate) fn delete_save_snapshot_with(
 
 fn current_steam_cloud_status() -> (bool, Option<String>) {
     let steam_root = game_detect::read_steam_root_from_registry();
-    game_detect::steam_cloud_snapshot_status(steam_root.as_deref(), None)
+    let active_user = game_detect::read_active_steam_user_from_registry();
+    game_detect::steam_cloud_snapshot_status(steam_root.as_deref(), active_user)
 }
 
 #[tauri::command]
@@ -1354,6 +1355,75 @@ mod tests {
         assert!(
             !live.join("Settings.dat").exists(),
             "newly created Settings.dat must be deleted on rollback"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn mid_restore_failure_removes_newly_created_saves_root_and_cleans_backup_dir() {
+        let root = unique_temp_dir("rollback_new_saves_root");
+        let live = root.join("live");
+        let snaps = root.join("snaps");
+        std::fs::create_dir_all(live.join("Saves").join("PartyRally")).expect("mkdir");
+        std::fs::write(live.join("Saves").join("Career"), b"career-snap").expect("write Career");
+        std::fs::write(
+            live.join("Saves").join("PartyRally").join("NewFile.dat"),
+            b"newfile-snap",
+        )
+        .expect("write NewFile.dat");
+
+        let created = create_save_snapshot_with(
+            &live,
+            &snaps,
+            Some("SavesOnly".to_string()),
+            || Ok(false),
+            false,
+            None,
+        )
+        .expect("create");
+        let snap_id = created.snapshots[0].id.clone();
+
+        // Remove live/Saves completely so the restore creates it fresh.
+        std::fs::remove_dir_all(live.join("Saves")).expect("remove Saves root");
+
+        let mut write_calls = 0usize;
+        let err = restore_save_snapshot_with_ops(
+            &live,
+            &snaps,
+            &snap_id,
+            || Ok(false),
+            |dst, src| {
+                write_calls += 1;
+                if write_calls == 2 {
+                    return Err(LauncherError::new(
+                        ErrorCode::SaveSnapshotIoFailed,
+                        "Simulated 2nd write failure",
+                    ));
+                }
+                win32_raii::copy_file_atomic_with_code(dst, src, ErrorCode::SaveSnapshotIoFailed)
+            },
+            false,
+            None,
+        )
+        .expect_err("simulated 2nd write failure must error");
+        assert_eq!(err.code, ErrorCode::SaveSnapshotIoFailed);
+        assert!(
+            !live.join("Saves").exists(),
+            "newly created Saves root dir must be removed on rollback"
+        );
+        let leftover_rollbacks: Vec<_> = std::fs::read_dir(&snaps)
+            .expect("read snaps")
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".tmp-rollback-")
+            })
+            .collect();
+        assert!(
+            leftover_rollbacks.is_empty(),
+            "rollback backup dir must be cleaned up, found: {leftover_rollbacks:?}"
         );
 
         let _ = std::fs::remove_dir_all(&root);

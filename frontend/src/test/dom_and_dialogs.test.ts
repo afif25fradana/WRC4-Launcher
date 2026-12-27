@@ -16,7 +16,7 @@ import { renderStagingView } from "../features/mods.ts";
 import { renderPlayView } from "../features/play.ts";
 import { renderSystemView } from "../features/system.ts";
 import { state, subscribe } from "../state/store.ts";
-import { navigateToVideoSection, renderLaunchDock, switchView } from "../views/shell.ts";
+import { navigateToVideoSection, renderHeader, renderLaunchDock, switchView } from "../views/shell.ts";
 
 function mountIndexHtml(): void {
   const parsed = new DOMParser().parseFromString(indexHtml, "text/html");
@@ -832,5 +832,66 @@ describe("System sub-tabs, Mods/Tweaks Open Canvas structure, and docked Tweaks 
 
     const tweaksDetails = document.getElementById("tweaks-details");
     expect(tweaksDetails?.classList.contains("open-details")).toBe(true);
+  });
+});
+
+describe("renderHeader", () => {
+  it("hides #hero-meta-sep and #hero-summary-spec when state.errors.config is non-null and shows them when null", () => {
+    mountIndexHtml();
+    const dom = getDom();
+
+    state.env = {
+      gameDir: "C:\\Games\\WRC4",
+      gameDirSource: "Manual",
+      configPath: "C:\\Config.ini",
+      configExists: true,
+      configIsReadOnly: false,
+      steamRunning: true,
+      steamCloudActive: false,
+      steamCloudWarning: null,
+      postLaunchBehavior: "KeepOpen",
+    };
+    state.errors.config = {
+      code: "CONFIG_READ_FAILED",
+      message: "Failed to read Config.ini",
+      detail: null,
+      recoverable: true,
+    };
+
+    renderHeader();
+    expect(dom.heroStatusText.textContent).toBe("Ready to race");
+    expect(dom.heroStatusDot.className).toBe("status-dot green");
+    expect(dom.heroMetaSep.hidden).toBe(true);
+    expect(dom.heroSummarySpec.hidden).toBe(true);
+    expect(dom.heroSummarySpec.textContent).not.toContain("800×600");
+
+    state.env.steamRunning = false;
+    renderHeader();
+    expect(dom.heroStatusText.textContent).toBe("Start Steam before playing");
+    expect(dom.heroStatusDot.className).toBe("status-dot amber");
+    expect(dom.heroMetaSep.hidden).toBe(true);
+    expect(dom.heroSummarySpec.hidden).toBe(true);
+
+    state.env.steamRunning = true;
+    state.errors.config = null;
+    state.configDraft.width = 1920;
+    state.configDraft.height = 1080;
+    state.configDraft.refreshRate = 144;
+    state.configDraft.windowed = true;
+
+    renderHeader();
+    expect(dom.heroMetaSep.hidden).toBe(false);
+    expect(dom.heroSummarySpec.hidden).toBe(false);
+    expect(dom.heroSummarySpec.textContent).toBe("1920×1080 · 144 Hz · Windowed");
+
+    state.errors.config = {
+      code: "CONFIG_READ_FAILED",
+      message: "Failed to re-read Config.ini",
+      detail: null,
+      recoverable: true,
+    };
+    renderHeader();
+    expect(dom.heroMetaSep.hidden).toBe(true);
+    expect(dom.heroSummarySpec.hidden).toBe(true);
   });
 });

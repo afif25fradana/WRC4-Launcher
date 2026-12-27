@@ -384,8 +384,12 @@ fn live_environment_probe() -> Result<game_detect::EnvironmentProbe, LauncherErr
 async fn detect_environment(app: tauri::AppHandle) -> Result<EnvironmentStatus, LauncherError> {
     run_blocking(move || {
         let state = app.state::<AppState>();
+        let _op = state.try_begin_op()?;
         let probe = live_environment_probe()?;
-        let status = game_detect::detect_environment_with(&probe)?;
+        let status = {
+            let _settings_guard = state.lock_settings()?;
+            game_detect::detect_environment_with(&probe)?
+        };
         state.pin_paths(
             status.game_dir.as_deref().map(PathBuf::from),
             Some(PathBuf::from(&status.config_path)),

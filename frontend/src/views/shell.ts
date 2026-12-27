@@ -255,6 +255,12 @@ export function renderHeader(): void {
     dom.heroStatusText.textContent = "Ready to race";
   }
 
+  if (state.errors.config) {
+    dom.heroMetaSep.hidden = true;
+    dom.heroSummarySpec.hidden = true;
+    return;
+  }
+
   const d = state.configDraft;
   dom.heroMetaSep.hidden = false;
   dom.heroSummarySpec.hidden = false;

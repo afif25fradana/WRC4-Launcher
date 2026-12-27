@@ -413,21 +413,50 @@ fn run_elevated_netsh(hwnd: HWND, netsh_path: &Path, args: &str) -> Result<u32, 
     Ok(exit_code)
 }
 
+fn confirm_netsh_delete_exit_code<R>(code: u32, rule_exists: &mut R) -> Result<(), LauncherError>
+where
+    R: FnMut() -> Result<bool, LauncherError>,
+{
+    if code == 0 {
+        return Ok(());
+    }
+    if code != 1 {
+        return validate_netsh_delete_exit_code(code);
+    }
+    match rule_exists() {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(LauncherError::new(
+            ErrorCode::FirewallUpdateFailed,
+            "Firewall rule still exists after netsh delete returned exit code 1",
+        )),
+        Err(err) => {
+            eprintln!(
+                "Warning: COM firewall rule existence re-check failed after netsh delete exit code 1: {err}"
+            );
+            Err(LauncherError::new(
+                ErrorCode::FirewallUpdateFailed,
+                "Failed to verify firewall rule removal after netsh delete returned exit code 1",
+            )
+            .with_detail(err.to_string()))
+        }
+    }
+}
+
 fn apply_via_netsh_fallback_with_ops<R, N>(
     hwnd: HWND,
     exe_str: Option<&str>,
-    rule_exists: R,
+    mut rule_exists: R,
     mut run_netsh: N,
 ) -> Result<(), LauncherError>
 where
-    R: FnOnce() -> Result<bool, LauncherError>,
+    R: FnMut() -> Result<bool, LauncherError>,
     N: FnMut(HWND, &str) -> Result<u32, LauncherError>,
 {
     let delete_line = format!(r#"advfirewall firewall delete rule name="{FIREWALL_RULE_NAME}""#);
 
     let Some(exe) = exe_str else {
         let code = run_netsh(hwnd, &delete_line)?;
-        return validate_netsh_delete_exit_code(code);
+        return confirm_netsh_delete_exit_code(code, &mut rule_exists);
     };
 
     let add_line = format!(
@@ -449,11 +478,14 @@ where
                 return Ok(());
             }
             let delete_code = run_netsh(hwnd, &delete_line)?;
-            validate_netsh_delete_exit_code(delete_code)?;
+            confirm_netsh_delete_exit_code(delete_code, &mut rule_exists)?;
             let add_code = run_netsh(hwnd, &add_line)?;
             validate_netsh_add_exit_code(add_code)
         }
-        Err(_) => {
+        Err(err) => {
+            eprintln!(
+                "Warning: COM firewall rule existence probe failed: {err}; falling back to delete+add"
+            );
             let delete_code = run_netsh(hwnd, &delete_line)?;
             validate_netsh_delete_exit_code(delete_code)?;
             let add_code = run_netsh(hwnd, &add_line)?;
@@ -494,7 +526,7 @@ fn apply_firewall_rules_exe_with_ops<C, R, N>(
 ) -> Result<FirewallStatus, LauncherError>
 where
     C: FnOnce(HWND, Option<&str>) -> Result<(), windows::core::Error>,
-    R: FnOnce() -> Result<bool, LauncherError>,
+    R: FnMut() -> Result<bool, LauncherError>,
     N: FnMut(HWND, &str) -> Result<u32, LauncherError>,
 {
     match apply_com(hwnd, exe_str) {
@@ -566,7 +598,7 @@ pub(crate) fn apply_firewall_rules_with_ops<C, R, N>(
 ) -> Result<FirewallStatus, LauncherError>
 where
     C: FnOnce(HWND, Option<&str>) -> Result<(), windows::core::Error>,
-    R: FnOnce() -> Result<bool, LauncherError>,
+    R: FnMut() -> Result<bool, LauncherError>,
     N: FnMut(HWND, &str) -> Result<u32, LauncherError>,
 {
     let exe_str = if enable {
@@ -766,7 +798,7 @@ mod tests {
         assert!(two_step_args[0].contains("delete rule"));
         assert!(two_step_args[1].contains("add rule"));
 
-        // enable = false without pinned game_dir succeeds via direct delete
+        // enable = false without pinned game_dir succeeds via direct delete when rule is confirmed absent
         let unpinned = AppState::new();
         let mut disable_args = Vec::new();
         let disabled = apply_firewall_rules_with_ops(
@@ -774,7 +806,7 @@ mod tests {
             &unpinned,
             false,
             |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
-            || unreachable!("rule_exists not needed when disabling"),
+            || Ok(false),
             |_, args| {
                 disable_args.push(args.to_string());
                 Ok(1)
@@ -785,6 +817,30 @@ mod tests {
         assert_eq!(disable_args.len(), 1);
         assert!(disable_args[0].contains("delete rule"));
         assert!(!disable_args[0].contains("add rule"));
+
+        // enable = false with netsh delete=1 and rule still present fails closed
+        let still_present = apply_firewall_rules_with_ops(
+            0,
+            &unpinned,
+            false,
+            |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
+            || Ok(true),
+            |_, _| Ok(1),
+        )
+        .expect_err("delete=1 with rule still present must fail");
+        assert_eq!(still_present.code, ErrorCode::FirewallUpdateFailed);
+
+        // enable = false with netsh delete=1 and probe error fails closed
+        let probe_err = apply_firewall_rules_with_ops(
+            0,
+            &unpinned,
+            false,
+            |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
+            || Err(LauncherError::new(ErrorCode::Win32ApiError, "probe failed")),
+            |_, _| Ok(1),
+        )
+        .expect_err("delete=1 with probe error must fail");
+        assert_eq!(probe_err.code, ErrorCode::FirewallUpdateFailed);
     }
 
     #[test]
@@ -901,28 +957,51 @@ mod tests {
         );
         assert!(set_calls[0].contains(&expected_exe_str));
 
-        // Ok(true) + set exit != 0 -> fail closed to delete (0|1) + add (0)
+        // Ok(true) + set exit != 0 -> fail closed to delete (0|1 w/ re-check) + add (0)
+        let probe_calls = std::cell::Cell::new(0usize);
         let mut fallback_calls = Vec::new();
         apply_firewall_rules_with_ops(
             0,
             &state,
             true,
             |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
-            || Ok(true),
+            || {
+                let n = probe_calls.get();
+                probe_calls.set(n + 1);
+                Ok(n == 0)
+            },
             |_, args| {
                 fallback_calls.push(args.to_string());
                 match fallback_calls.len() {
                     1 => Ok(1), // set fails
-                    2 => Ok(1), // delete accepts 0 or 1
+                    2 => Ok(1), // delete returns 1, re-check confirms absent
                     _ => Ok(0), // add requires 0
                 }
             },
         )
         .expect("set failure falls back to delete+add");
+        assert_eq!(probe_calls.get(), 2);
         assert_eq!(fallback_calls.len(), 3);
         assert!(fallback_calls[0].contains("set rule"));
         assert!(fallback_calls[1].contains("delete rule"));
         assert!(fallback_calls[2].contains("add rule"));
+
+        // Ok(true) + set exit != 0 + delete exit 1 + re-check Ok(true) -> fails closed before add
+        let mut stuck_calls = Vec::new();
+        let stuck_err = apply_firewall_rules_with_ops(
+            0,
+            &state,
+            true,
+            |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
+            || Ok(true),
+            |_, args| {
+                stuck_calls.push(args.to_string());
+                Ok(1)
+            },
+        )
+        .expect_err("delete=1 with rule still present must fail before add");
+        assert_eq!(stuck_err.code, ErrorCode::FirewallUpdateFailed);
+        assert_eq!(stuck_calls.len(), 2);
 
         // None (disable) -> single direct delete (no -f script)
         let mut del_calls = Vec::new();
@@ -931,7 +1010,7 @@ mod tests {
             &AppState::new(),
             false,
             |_, _| Err(windows::core::Error::from_hresult(E_ACCESSDENIED)),
-            || unreachable!("rule_exists unused on disable"),
+            || Ok(false),
             |_, args| {
                 del_calls.push(args.to_string());
                 Ok(1)

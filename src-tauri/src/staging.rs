@@ -274,9 +274,11 @@ impl Drop for StagingTxnRollback {
                     match atomic_replace_clearing_readonly(&path, backup.path()) {
                         Ok(()) => backup.disarm(),
                         Err(err) => {
+                            backup.disarm();
                             eprintln!(
-                                "Warning: staging rollback failed to restore {}: {err}",
-                                path.display()
+                                "Warning: staging rollback failed to restore {}; preserving backup '{}': {err}",
+                                path.display(),
+                                backup.path().display()
                             );
                         }
                     }
@@ -1886,6 +1888,35 @@ mod tests {
         assert_eq!(
             fs::read(&manifest_path).expect("manifest restored"),
             prior_manifest
+        );
+    }
+
+    #[test]
+    fn staging_txn_rollback_preserves_backup_when_restore_replace_fails() {
+        let dir = TempDirGuard::new("txn_rollback_preserve_backup");
+        let target = dir.path().join("Cars.mix");
+        let orig_bytes = b"original-staged-bytes";
+        write_test_file(&target, orig_bytes);
+
+        let mut txn = StagingTxnRollback::new();
+        txn.snapshot(&target).expect("snapshot existing target");
+        let backup_path = match &txn.entries[0] {
+            TxnPriorState::Present { backup, .. } => backup.path().to_path_buf(),
+            TxnPriorState::Absent { .. } => panic!("expected Present entry"),
+        };
+
+        // Replace target file with a directory so atomic replace fails on rollback.
+        fs::remove_file(&target).expect("remove target file");
+        fs::create_dir(&target).expect("create blocking directory");
+        drop(txn);
+
+        assert!(
+            backup_path.is_file(),
+            "backup file must be preserved on disk when rollback replace fails"
+        );
+        assert_eq!(
+            fs::read(&backup_path).expect("read preserved backup"),
+            orig_bytes
         );
     }
 

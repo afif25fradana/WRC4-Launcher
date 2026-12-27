@@ -194,7 +194,12 @@ impl SaveRestoreRollback {
         }
 
         for rel_dir in self.created_dirs.iter().rev() {
-            match join_relative_path(&self.live_dir, rel_dir) {
+            let resolved_dir = if rel_dir.eq_ignore_ascii_case("Saves") {
+                Ok(self.live_dir.join(rel_dir))
+            } else {
+                join_relative_path(&self.live_dir, rel_dir)
+            };
+            match resolved_dir {
                 Ok(dir_path) => {
                     if let Err(err) =
                         win32_raii::reject_reparse_point(&dir_path, ErrorCode::SaveSnapshotInvalid)

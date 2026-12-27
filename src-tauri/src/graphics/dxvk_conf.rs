@@ -180,6 +180,7 @@ pub(crate) fn update_dxvk_conf_preserving(
 }
 
 pub(crate) fn parse_dxvk_conf(raw: &str) -> DxvkSettings {
+    let raw = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let mut cfg = DxvkSettings::default();
     for line in raw.lines() {
         let trimmed = line.trim();
@@ -236,6 +237,9 @@ mod tests {
         assert!(updated.contains("# user comment\r\n"));
         assert!(updated.contains("d3d9.customKey = keep_me\r\n"));
         assert_eq!(parse_dxvk_conf(&updated), settings);
+
+        let bom_parsed = parse_dxvk_conf("\u{FEFF}d3d9.maxFrameRate = 144\r\n");
+        assert_eq!(bom_parsed.max_frame_rate, 144);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

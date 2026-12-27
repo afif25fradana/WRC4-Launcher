@@ -177,10 +177,11 @@ extern "fastcall" fn resolve_export(idx: usize) -> usize {
 }
 
 fn fallback_common_with(ret: u32) -> u32 {
-    // SAFETY: SetLastError and OutputDebugStringW with a static null-terminated UTF-16 slice are safe.
+    // SAFETY: FALLBACK_MSG is static null-terminated UTF-16; set last error
+    // after OutputDebugStringW so it cannot clobber the error code.
     unsafe {
-        SetLastError(ERROR_PROC_NOT_FOUND);
         OutputDebugStringW(FALLBACK_MSG.as_ptr());
+        SetLastError(ERROR_PROC_NOT_FOUND);
     }
     ret
 }

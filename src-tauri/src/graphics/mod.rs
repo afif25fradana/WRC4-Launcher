@@ -374,14 +374,27 @@ impl FileRollbackEntry {
     fn rollback(self) {
         match self {
             Self::RemoveNew(target) => {
-                let _ = win32_raii::remove_file_if_exists_clearing_readonly(
+                if let Err(err) = win32_raii::remove_file_if_exists_clearing_readonly(
                     &target,
                     ErrorCode::Win32ApiError,
-                );
+                ) {
+                    eprintln!(
+                        "Warning: graphics rollback failed to remove '{}': {err}",
+                        target.display()
+                    );
+                }
             }
             Self::RestoreBackup { target, mut backup } => {
-                if win32_raii::replace_file_atomic(&target, backup.path()).is_ok() {
-                    backup.disarm();
+                match crate::staging::atomic_replace_clearing_readonly(&target, backup.path()) {
+                    Ok(()) => backup.disarm(),
+                    Err(err) => {
+                        backup.disarm();
+                        eprintln!(
+                            "Warning: graphics rollback failed to restore '{}'; preserving backup '{}': {err}",
+                            target.display(),
+                            backup.path().display()
+                        );
+                    }
                 }
             }
         }
@@ -419,10 +432,15 @@ impl D3d9Rollback {
 
 fn remove_stale_dxvk_log(game_dir: &Path) {
     let log_path = game_dir.join("WRC4_d3d9.log");
-    if log_path.is_file() {
-        let _ = win32_raii::remove_file_if_exists_clearing_readonly(
+    if log_path.is_file()
+        && let Err(err) = win32_raii::remove_file_if_exists_clearing_readonly(
             &log_path,
             ErrorCode::ConfigWriteFailed,
+        )
+    {
+        eprintln!(
+            "Warning: failed to remove stale DXVK log '{}': {err}",
+            log_path.display()
         );
     }
 }
@@ -2133,6 +2151,36 @@ mod tests {
         )
         .expect_err("corrupt settings.json must fail with ConfigParseFailed");
         assert_eq!(err.code, ErrorCode::ConfigParseFailed);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_rollback_restore_backup_preserves_backup_when_replace_fails() {
+        let dir = unique_temp_dir("graphics_rollback_preserve_backup");
+        let target = dir.join("d3d9.dll");
+        let orig_bytes = b"original-d3d9-bytes";
+        std::fs::write(&target, orig_bytes).expect("write target");
+
+        let entry = FileRollbackEntry::prepare(&target, 1024, "d3d9.dll").expect("prepare");
+        let backup_path = match &entry {
+            FileRollbackEntry::RestoreBackup { backup, .. } => backup.path().to_path_buf(),
+            FileRollbackEntry::RemoveNew(_) => panic!("expected RestoreBackup"),
+        };
+
+        // Replace target file with a directory so atomic replace fails on rollback.
+        std::fs::remove_file(&target).expect("remove target file");
+        std::fs::create_dir(&target).expect("create blocking directory");
+        entry.rollback();
+
+        assert!(
+            backup_path.is_file(),
+            "backup file must be preserved on disk when rollback replace fails"
+        );
+        assert_eq!(
+            std::fs::read(&backup_path).expect("read preserved backup"),
+            orig_bytes
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

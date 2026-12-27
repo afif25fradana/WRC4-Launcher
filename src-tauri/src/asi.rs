@@ -247,13 +247,23 @@ impl Drop for DeployRollbackGuard {
             return;
         }
         if let Some(bytes) = &self.in_memory_backup {
-            let _ = write_bytes_atomic(&self.dll_path, bytes, ErrorCode::Win32ApiError);
+            if let Err(err) = write_bytes_atomic(&self.dll_path, bytes, ErrorCode::Win32ApiError) {
+                eprintln!(
+                    "Warning: ASI rollback failed to restore '{}': {err}",
+                    self.dll_path.display()
+                );
+            }
             return;
         }
-        if !self.existed_before {
-            let _ = win32_raii::remove_file_if_exists_clearing_readonly(
+        if !self.existed_before
+            && let Err(err) = win32_raii::remove_file_if_exists_clearing_readonly(
                 &self.dll_path,
                 ErrorCode::Win32ApiError,
+            )
+        {
+            eprintln!(
+                "Warning: ASI rollback failed to remove '{}': {err}",
+                self.dll_path.display()
             );
         }
     }
@@ -304,8 +314,8 @@ where
         )?);
     }
 
-    let mut rollback = DeployRollbackGuard::new(dll_path.clone(), in_memory_backup, existed_before);
     write_bytes_atomic(&dll_path, bytes, ErrorCode::Win32ApiError)?;
+    let mut rollback = DeployRollbackGuard::new(dll_path.clone(), in_memory_backup, existed_before);
 
     let manifest = AsiManifest {
         schema_version: ASI_MANIFEST_SCHEMA_VERSION,
