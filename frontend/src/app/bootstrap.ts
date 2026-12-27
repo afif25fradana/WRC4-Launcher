@@ -22,6 +22,8 @@ import {
   renderLaunchDock,
   renderNavBadges,
   setShellHandlers,
+  setSystemSubTab,
+  setVideoSubTab,
   switchView,
 } from "../views/shell.ts";
 import { hydrateProbes, registerFormSyncHooks } from "../features/probes.ts";
@@ -283,6 +285,60 @@ export function bindEvents(): void {
     });
   }
 
+  for (const tabBtn of dom.videoSubtabButtons) {
+    tabBtn.addEventListener("click", () => {
+      setVideoSubTab(tabBtn.dataset.videoSubtab === "config" ? "config" : "renderer");
+    });
+    tabBtn.addEventListener("keydown", (event) => {
+      const idx = dom.videoSubtabButtons.indexOf(tabBtn);
+      let nextIdx = -1;
+      if (event.key === "ArrowRight") {
+        nextIdx = (idx + 1) % dom.videoSubtabButtons.length;
+      } else if (event.key === "ArrowLeft") {
+        nextIdx = (idx - 1 + dom.videoSubtabButtons.length) % dom.videoSubtabButtons.length;
+      } else if (event.key === "Home") {
+        nextIdx = 0;
+      } else if (event.key === "End") {
+        nextIdx = dom.videoSubtabButtons.length - 1;
+      }
+      if (nextIdx !== -1) {
+        const nextBtn = dom.videoSubtabButtons[nextIdx];
+        if (nextBtn) {
+          event.preventDefault();
+          setVideoSubTab(nextBtn.dataset.videoSubtab === "config" ? "config" : "renderer");
+          nextBtn.focus();
+        }
+      }
+    });
+  }
+
+  for (const tabBtn of dom.systemSubtabButtons) {
+    tabBtn.addEventListener("click", () => {
+      setSystemSubTab(tabBtn.dataset.systemSubtab === "saves" ? "saves" : "env");
+    });
+    tabBtn.addEventListener("keydown", (event) => {
+      const idx = dom.systemSubtabButtons.indexOf(tabBtn);
+      let nextIdx = -1;
+      if (event.key === "ArrowRight") {
+        nextIdx = (idx + 1) % dom.systemSubtabButtons.length;
+      } else if (event.key === "ArrowLeft") {
+        nextIdx = (idx - 1 + dom.systemSubtabButtons.length) % dom.systemSubtabButtons.length;
+      } else if (event.key === "Home") {
+        nextIdx = 0;
+      } else if (event.key === "End") {
+        nextIdx = dom.systemSubtabButtons.length - 1;
+      }
+      if (nextIdx !== -1) {
+        const nextBtn = dom.systemSubtabButtons[nextIdx];
+        if (nextBtn) {
+          event.preventDefault();
+          setSystemSubTab(nextBtn.dataset.systemSubtab === "saves" ? "saves" : "env");
+          nextBtn.focus();
+        }
+      }
+    });
+  }
+
   dom.btnRefreshAll.addEventListener("click", () => {
     void initializeApp();
   });
@@ -296,6 +352,9 @@ export function bindEvents(): void {
     void handleOpenLauncherTarget("DxvkLog", dom.btnHeaderOpenDxvkLog);
   });
   dom.btnLaunchWrc4.addEventListener("click", () => {
+    void handleLaunchWrc4();
+  });
+  dom.btnTopbarLaunchWrc4.addEventListener("click", () => {
     void handleLaunchWrc4();
   });
 
@@ -328,36 +387,6 @@ export function bindEvents(): void {
     navigateToVideoSection("video-renderer-section")
   );
 
-  dom.playResolution.addEventListener("change", () => {
-    const match = /^(\d+)x(\d+)$/.exec(dom.playResolution.value);
-    if (match) {
-      state.configDraft.width = Number(match[1]);
-      state.configDraft.height = Number(match[2]);
-      syncConfigFormFromDraft(["width", "height"]);
-      emitChange();
-    }
-  });
-  dom.playRefreshRate.addEventListener("change", () => {
-    const val = Number(dom.playRefreshRate.value);
-    if (Number.isInteger(val) && val > 0) {
-      state.configDraft.refreshRate = val;
-      syncConfigFormFromDraft(["refreshRate"]);
-      emitChange();
-    }
-  });
-  dom.playDisplayMode.addEventListener("change", () => {
-    state.configDraft.windowed = dom.playDisplayMode.value === "windowed";
-    syncConfigFormFromDraft(["windowed"]);
-    emitChange();
-  });
-  dom.playLockConfig.addEventListener("change", () => {
-    state.configReadOnlyDraft = Boolean(dom.playLockConfig.checked);
-    syncConfigFormFromDraft(["readOnly"]);
-    emitChange();
-  });
-  dom.btnPlaySaveConfig.addEventListener("click", (event) => {
-    void handleSaveConfig(event);
-  });
   dom.btnPlayOpenDisplay.addEventListener("click", () =>
     navigateToVideoSection("video-config-section")
   );
@@ -380,7 +409,12 @@ export function bindEvents(): void {
   dom.btnPlayBackupNow.addEventListener("click", () => {
     void handleCreateSaveSnapshot(true);
   });
-  dom.btnPlayOpenSystem.addEventListener("click", () => switchView("system", { focusView: true }));
+  dom.btnPlayOpenSystem.addEventListener("click", () =>
+    switchView("system", { focusView: true, sectionId: "save-snapshots-section" })
+  );
+  dom.btnPlayOpenAffinity.addEventListener("click", () =>
+    switchView("system", { focusView: true, sectionId: "system-cpu-section" })
+  );
 
   const syncConfigDraftFromInput = (): void => {
     const widthVal = parseDraftSafeInt(dom.cfgWidth.value, (v) => v > 0);
@@ -572,6 +606,7 @@ export function bindEvents(): void {
       if (radio.checked && isAffinityMode(radio.value)) {
         state.affinityMode = radio.value;
         state.affinityUserSelected = true;
+        emitChange();
       }
     });
   }

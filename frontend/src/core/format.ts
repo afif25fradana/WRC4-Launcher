@@ -1,6 +1,7 @@
 import { MIX_TARGET_LABELS } from "./constants.ts";
 import type {
   ActiveWrapper,
+  AffinityMode,
   BadgeMeta,
   CockpitFovPreset,
   CockpitHeadInertiaPreset,
@@ -134,6 +135,16 @@ export function formatPostLaunchBehaviorLabel(behavior: PostLaunchBehavior): str
     return "Close";
   }
   return "Keep open";
+}
+
+export function formatAffinityMode(mode: AffinityMode): string {
+  if (mode === "SoftPCores") {
+    return "Soft P-core";
+  }
+  if (mode === "HardPCoresCap") {
+    return "Hard P-core cap";
+  }
+  return "Windows default";
 }
 
 export function formatBytes(bytes: number): string {

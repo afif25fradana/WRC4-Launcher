@@ -58,124 +58,113 @@
         <line x1="16" y1="13" x2="8" y2="13" />
         <line x1="16" y1="17" x2="8" y2="17" />
       </symbol>
+      <symbol id="icon-chevron-right" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M5 3l4 4-4 4" />
+      </symbol>
     </svg>
 
     <div class="app-shell">
-      <aside class="sidebar" aria-label="Launcher navigation">
-        <div class="sidebar-top">
-          <div class="brand-block">
-            <div class="brand-badge" aria-hidden="true">4</div>
-            <div class="brand-text">
-              <span class="brand-title">WRC 4</span>
-              <span class="brand-subtitle">Launcher</span>
-            </div>
-          </div>
-
-          <nav class="nav-list" aria-label="Primary sections">
-            <button type="button" class="nav-btn" data-nav="play" aria-current="page">
-              <span class="nav-btn-left">
-                <svg class="icon" aria-hidden="true"><use href="#icon-play"></use></svg>
-                <span class="nav-label">Play</span>
-              </span>
-            </button>
-            <button type="button" class="nav-btn" data-nav="video">
-              <span class="nav-btn-left">
-                <svg class="icon" aria-hidden="true"><use href="#icon-display"></use></svg>
-                <span class="nav-label">Video &amp; Audio</span>
-              </span>
-            </button>
-            <button type="button" class="nav-btn" data-nav="mods">
-              <span class="nav-btn-left">
-                <svg class="icon" aria-hidden="true"><use href="#icon-box"></use></svg>
-                <span class="nav-label">Mods</span>
-              </span>
-              <span id="nav-mods-count" class="nav-count tabular-nums">0</span>
-            </button>
-            <button type="button" class="nav-btn" data-nav="tweaks">
-              <span class="nav-btn-left">
-                <svg class="icon" aria-hidden="true"><use href="#icon-wrench"></use></svg>
-                <span class="nav-label">Tweaks</span>
-              </span>
-              <span class="nav-trailing">
-                <span id="nav-tweaks-dirty-dot" class="nav-dirty-dot" hidden aria-hidden="true"></span>
-                <span id="nav-tweaks-count" class="nav-count tabular-nums">0</span>
-              </span>
-            </button>
-            <button type="button" class="nav-btn" data-nav="system">
-              <span class="nav-btn-left">
-                <svg class="icon" aria-hidden="true"><use href="#icon-settings"></use></svg>
-                <span class="nav-label">System</span>
-              </span>
-            </button>
-          </nav>
+      <header class="command-bar">
+        <div class="brand-zone">
+          <svg class="brand-emblem" width="24" height="24" viewBox="0 0 28 28" aria-hidden="true">
+            <rect class="emblem-frame" x="1" y="1" width="26" height="26" rx="4" />
+            <path class="emblem-chevron-a" d="M5 19L10.5 9H14L8.5 19H5Z" />
+            <path class="emblem-chevron-b" d="M12.5 19L18 9H21.5L16 19H12.5Z" />
+            <rect class="emblem-mark" x="18.5" y="16" width="4.5" height="3" />
+          </svg>
+          <span class="brand-name">WRC 4 <span class="brand-suffix">Launcher</span></span>
         </div>
 
-        <footer class="launch-dock" aria-label="Game launch controls">
-          <div class="dock-meta">
-            <div class="dock-row">
-              <span class="dock-key">Steam</span>
-              <span class="dock-val" id="rail-steam-wrap">
-                <span class="status-dot muted" id="rail-steam-dot" aria-hidden="true"></span>
-                <span id="rail-steam-status">Checking...</span>
-              </span>
-            </div>
-            <div class="dock-row">
-              <span class="dock-key">Renderer</span>
-              <span class="dock-val mono" id="rail-wrapper-status">Checking...</span>
-            </div>
-          </div>
-
-          <button type="button" class="play-cta" id="btn-launch-wrc4">
-            <svg class="icon icon-cta" aria-hidden="true"><use href="#icon-play-solid"></use></svg>
-            <span class="btn-label">Play WRC 4</span>
+        <nav class="primary-nav" aria-label="Primary sections">
+          <button type="button" class="nav-btn" data-nav="play" aria-current="page">
+            <span class="nav-label">Play</span>
           </button>
+          <button type="button" class="nav-btn" data-nav="video">
+            <span class="nav-label">Video &amp; Audio</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="mods">
+            <span class="nav-label">Mods</span>
+            <span id="nav-mods-count" class="nav-count tabular-nums">0</span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="tweaks">
+            <span class="nav-label">Tweaks</span>
+            <span id="nav-tweaks-count" class="nav-count tabular-nums">0</span>
+            <span id="nav-tweaks-dirty-dot" class="nav-dirty-dot" hidden aria-hidden="true"></span>
+          </button>
+          <button type="button" class="nav-btn" data-nav="system">
+            <span class="nav-label">System</span>
+          </button>
+        </nav>
 
-          <div id="launch-feedback-slot" class="launch-feedback" role="status" aria-live="polite"></div>
-        </footer>
-      </aside>
-
-      <main id="main-workspace" class="main-area">
-        <div class="page-header">
-          <div class="page-title-group">
-            <h1 id="view-title" class="page-title" tabindex="-1">Play</h1>
-            <div class="page-subtitle" id="page-subtitle-row">
-              <span class="status-dot muted" id="hero-status-dot" aria-hidden="true"></span>
-              <span id="hero-status-text">Checking environment...</span>
-              <span class="meta-sep" id="hero-meta-sep" hidden aria-hidden="true">/</span>
-              <span id="hero-summary-spec" class="mono tabular-nums" hidden></span>
-            </div>
+        <div class="status-actions-zone">
+          <div class="bar-status-cluster" aria-label="Game status">
+            <span class="dock-val" id="rail-steam-wrap">
+              <span class="status-dot muted" id="rail-steam-dot" aria-hidden="true"></span>
+              <span id="rail-steam-status">Checking...</span>
+            </span>
+            <span class="meta-sep bar-status-sep" aria-hidden="true">/</span>
+            <span class="dock-val mono" id="rail-wrapper-status">Checking...</span>
           </div>
-          <div class="header-actions" id="header-actions">
-            <button type="button" class="btn btn-ghost" id="btn-header-open-game" data-header-view="play">
+
+          <div class="bar-actions" id="header-actions">
+            <button type="button" class="btn btn-ghost btn-bar" id="btn-header-open-game" data-header-view="play">
               <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
-              <span class="btn-label">Open Game folder</span>
+              <span class="btn-label">Game folder</span>
             </button>
-            <button type="button" class="btn btn-ghost" id="btn-header-open-config" data-header-view="video" hidden>
+            <button type="button" class="btn btn-ghost btn-bar" id="btn-header-open-config" data-header-view="video" hidden>
               <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
-              <span class="btn-label">Open Config folder</span>
+              <span class="btn-label">Config folder</span>
             </button>
-            <button type="button" class="btn btn-ghost" id="btn-header-open-dxvk-log" data-header-view="video" hidden>
+            <button type="button" class="btn btn-ghost btn-bar" id="btn-header-open-dxvk-log" data-header-view="video" hidden>
               <svg class="icon" aria-hidden="true"><use href="#icon-file-text"></use></svg>
-              <span class="btn-label">Open DXVK log</span>
+              <span class="btn-label">DXVK log</span>
             </button>
-            <button type="button" class="btn btn-ghost btn-icon-only" id="btn-refresh-all" aria-label="Refresh status" title="Refresh status">
+            <button type="button" class="play-cta play-cta-compact" id="btn-topbar-launch-wrc4" hidden>
+              <svg class="icon icon-cta" aria-hidden="true"><use href="#icon-play-solid"></use></svg>
+              <span class="btn-label">Play WRC 4</span>
+            </button>
+            <button type="button" class="btn btn-ghost btn-icon-only bar-icon-btn" id="btn-refresh-all" aria-label="Refresh status" title="Refresh status">
               <svg class="icon" aria-hidden="true"><use href="#icon-refresh"></use></svg>
             </button>
           </div>
         </div>
+      </header>
 
+      <div class="global-slots">
         <div id="global-banner-slot" class="global-banner-slot" role="region" aria-label="Environment alerts" aria-live="polite"></div>
+        <div id="launch-feedback-slot" class="launch-feedback" role="status" aria-live="polite"></div>
+      </div>
 
-        <!-- View 1: Play -->
-        <section class="view-panel" data-view="play" aria-label="Play">
-          <div class="play-split">
-            <!-- Left Surface: Graphics Renderer + Display -->
-            <div class="surface">
-              <div class="section-group">
+      <main id="main-workspace" class="main-area">
+        <div class="view-inner">
+          <h1 id="view-title" class="sr-only" tabindex="-1">Play</h1>
+
+          <!-- View 1: Play -->
+          <section class="view-panel" data-view="play" aria-label="Play">
+            <div class="hero-header">
+              <div class="hero-left">
+                <h2 class="hero-title">WRC 4</h2>
+                <div class="page-subtitle" id="page-subtitle-row">
+                  <span class="status-dot muted" id="hero-status-dot" aria-hidden="true"></span>
+                  <span id="hero-status-text">Checking environment...</span>
+                  <span class="meta-sep" id="hero-meta-sep" hidden aria-hidden="true">/</span>
+                  <span id="hero-summary-spec" class="mono tabular-nums" hidden></span>
+                </div>
+              </div>
+              <div class="hero-actions">
+                <button type="button" class="play-cta" id="btn-launch-wrc4">
+                  <svg class="icon icon-cta" aria-hidden="true"><use href="#icon-play-solid"></use></svg>
+                  <span class="btn-label">Play WRC 4</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="ops-columns">
+              <!-- Column 1: Renderer & Frame Cap -->
+              <section class="ops-col" aria-labelledby="heading-play-renderer">
                 <div class="section-head">
                   <div class="section-title-wrap">
-                    <h2 class="section-title">Graphics renderer</h2>
-                    <span class="scope-note">dxvk.conf</span>
+                    <h2 class="section-title" id="heading-play-renderer">Renderer &amp; Frame Cap</h2>
                   </div>
                   <span id="play-renderer-pill" class="pill pill-muted">Checking...</span>
                 </div>
@@ -196,7 +185,7 @@
                   <div class="inline-control-group">
                     <select id="play-fps-cap" class="select-input mono" aria-describedby="play-fps-hint">
                       <option value="30">30 FPS</option>
-                      <option value="60">60 FPS (recommended)</option>
+                      <option value="60">60 FPS (Recommended)</option>
                       <option value="75">75 FPS</option>
                       <option value="90">90 FPS</option>
                       <option value="120">120 FPS</option>
@@ -210,201 +199,243 @@
                 </div>
 
                 <div id="play-fps-advisory" class="inline-advisory" hidden></div>
-                <div id="play-renderer-meta" class="inline-meta-row">
+
+                <div id="play-renderer-meta" class="inline-meta-row ops-col-footer">
                   <span id="play-renderer-summary-text">Probing Vulkan and active d3d9.dll...</span>
                   <button type="button" class="link-btn" id="btn-play-open-graphics">Renderer settings</button>
                 </div>
-              </div>
+              </section>
 
-              <div class="section-divider" aria-hidden="true"></div>
-
-              <div class="section-group">
+              <!-- Column 2: Launch Protections -->
+              <section class="ops-col" aria-labelledby="heading-play-protections">
                 <div class="section-head">
-                  <div class="section-title-wrap">
-                    <h2 class="section-title">Display</h2>
-                    <span class="scope-note">Config.ini</span>
-                  </div>
-                  <div class="inline-control-group">
-                    <span id="play-config-dirty-pill" class="pill pill-amber" hidden>Unsaved</span>
-                    <button type="button" class="btn btn-primary" id="btn-play-save-config" hidden>
-                      <span class="btn-label">Save</span>
-                    </button>
-                  </div>
+                  <h2 class="section-title" id="heading-play-protections">Launch Protections</h2>
                 </div>
 
-                <div id="play-display-notice" class="setup-strip amber" hidden></div>
-
-                <div class="field-row-2">
-                  <div class="field">
-                    <label class="field-label" for="play-resolution">Resolution</label>
-                    <select id="play-resolution" class="select-input mono">
-                      <option value="1280x720">1280 × 720</option>
-                      <option value="1600x900">1600 × 900</option>
-                      <option value="1920x1080">1920 × 1080</option>
-                      <option value="2560x1440">2560 × 1440</option>
-                      <option value="3840x2160">3840 × 2160</option>
-                    </select>
+                <div class="flat-list">
+                  <div class="flat-row-group">
+                    <div class="flat-row">
+                      <div class="flat-meta">
+                        <span class="flat-name">Startup freeze fix</span>
+                        <span class="flat-desc" id="play-firewall-sub">Blocks outbound WRC4.exe traffic (Windows Firewall).</span>
+                      </div>
+                      <label class="toggle-hit" for="play-firewall-toggle" id="play-firewall-toggle-wrap">
+                        <span class="sr-only">Toggle outbound firewall block (Startup freeze fix)</span>
+                        <input type="checkbox" id="play-firewall-toggle" class="toggle-input" />
+                        <span class="toggle-track" aria-hidden="true"></span>
+                      </label>
+                    </div>
+                    <div id="play-firewall-notice" class="notice-slot" role="status" aria-live="polite"></div>
                   </div>
-                  <div class="field">
-                    <label class="field-label" for="play-refresh-rate">Refresh rate</label>
-                    <select id="play-refresh-rate" class="select-input mono">
-                      <option value="60">60 Hz</option>
-                      <option value="75">75 Hz</option>
-                      <option value="120">120 Hz</option>
-                      <option value="144">144 Hz</option>
-                      <option value="165">165 Hz</option>
-                      <option value="240">240 Hz</option>
-                    </select>
+
+                  <div class="flat-row-group">
+                    <div class="flat-row">
+                      <div class="flat-meta">
+                        <span class="flat-name">Skip stock dialog</span>
+                        <span class="flat-desc" id="play-asi-sub">Optional embedded version.dll bypasses the setup popup.</span>
+                      </div>
+                      <div class="inline-control-group" id="play-asi-action-slot">
+                        <button type="button" class="btn btn-secondary" id="btn-play-asi-setup">
+                          <span class="btn-label">Set up…</span>
+                        </button>
+                        <label class="toggle-hit" for="play-asi-toggle" id="play-asi-toggle-wrap" hidden>
+                          <span class="sr-only">Skip stock WRC 4 setup dialog on launch</span>
+                          <input type="checkbox" id="play-asi-toggle" class="toggle-input" />
+                          <span class="toggle-track" aria-hidden="true"></span>
+                        </label>
+                      </div>
+                    </div>
+                    <div id="play-asi-notice" class="notice-slot" role="status" aria-live="polite"></div>
                   </div>
                 </div>
+              </section>
 
-                <div class="field-inline">
-                  <label class="field-label" for="play-display-mode">Display mode</label>
-                  <select id="play-display-mode" class="select-input">
-                    <option value="fullscreen">Fullscreen</option>
-                    <option value="windowed">Windowed</option>
-                  </select>
+              <!-- Column 3: Setup Readiness -->
+              <section class="ops-col ops-col-readiness" aria-labelledby="heading-play-readiness">
+                <div class="section-head">
+                  <h2 class="section-title" id="heading-play-readiness">Setup Readiness</h2>
                 </div>
 
-                <div class="row-item row-compact">
-                  <div class="row-copy">
-                    <span class="row-title">Lock Config.ini (Read-Only)</span>
-                    <span class="row-sub" id="play-lock-sub">Prevents the game from overwriting resolution or refresh rate.</span>
+                <div class="flat-list">
+                  <div class="flat-row">
+                    <div class="flat-meta">
+                      <span class="flat-name">Display (Config.ini)</span>
+                      <span class="flat-desc tabular-nums" id="play-config-status-text">Config.ini status pending</span>
+                    </div>
+                    <button type="button" class="link-btn" id="btn-play-open-display" aria-label="Edit display settings in Video and Audio">Edit</button>
                   </div>
-                  <label class="toggle-hit" for="play-lock-config">
-                    <span class="sr-only">Lock Config.ini (Read-Only)</span>
-                    <input type="checkbox" id="play-lock-config" class="toggle-input" />
-                    <span class="toggle-track" aria-hidden="true"></span>
-                  </label>
-                </div>
 
-                <div class="inline-meta-row">
-                  <span id="play-config-status-text">Config.ini status pending</span>
-                  <button type="button" class="link-btn" id="btn-play-open-display">More in Video &amp; Audio</button>
+                  <div class="flat-row">
+                    <div class="flat-meta">
+                      <span class="flat-name-line">
+                        <span class="flat-name">Mods</span>
+                        <span class="row-count-inline tabular-nums" id="play-mods-count">Checking...</span>
+                      </span>
+                      <span class="flat-desc" id="play-mods-sub">.MIX staging status pending</span>
+                    </div>
+                    <button type="button" class="link-btn" id="btn-play-open-mods">Open</button>
+                  </div>
+
+                  <div class="flat-row">
+                    <div class="flat-meta">
+                      <span class="flat-name-line">
+                        <span class="flat-name">Tweaks</span>
+                        <span class="row-count-inline tabular-nums" id="play-tweaks-count">Checking...</span>
+                      </span>
+                      <span class="flat-desc" id="play-tweaks-sub">Data.mix tweaks status pending</span>
+                    </div>
+                    <button type="button" class="link-btn" id="btn-play-open-tweaks">Configure</button>
+                  </div>
+
+                  <div class="flat-row-group">
+                    <div class="flat-row">
+                      <div class="flat-meta">
+                        <span class="flat-name-line">
+                          <span class="flat-name">Save snapshots</span>
+                          <span class="row-count-inline tabular-nums" id="play-saves-count">Checking...</span>
+                        </span>
+                        <span class="flat-desc" id="play-saves-sub">Local snapshots outside Steam Cloud</span>
+                      </div>
+                      <div class="inline-control-group">
+                        <button type="button" class="btn btn-secondary" id="btn-play-backup-now">
+                          <span class="btn-label">Backup now</span>
+                        </button>
+                        <button type="button" class="link-btn" id="btn-play-open-system" aria-label="Manage save snapshots in System">Manage</button>
+                      </div>
+                    </div>
+                    <div id="play-saves-notice" class="notice-slot" role="status" aria-live="polite"></div>
+                  </div>
+
+                  <div class="flat-row">
+                    <div class="flat-meta">
+                      <span class="flat-name-line">
+                        <span class="flat-name">CPU Affinity</span>
+                        <span class="row-count-inline tabular-nums" id="play-cpu-affinity-text">Probing...</span>
+                      </span>
+                      <span class="flat-desc tabular-nums" id="play-cpu-affinity-meta">Detecting processor topology...</span>
+                    </div>
+                    <button type="button" class="link-btn" id="btn-play-open-affinity" aria-label="Configure CPU Affinity in System">Configure</button>
+                  </div>
                 </div>
-              </div>
+              </section>
             </div>
-
-            <!-- Right Surface: Interactive Summary Rows -->
-            <div class="surface right-surface">
-              <div class="row-item">
-                <div class="row-copy">
-                  <span class="row-title">
-                    <span>Mods</span>
-                    <span class="row-count-inline tabular-nums" id="play-mods-count">Checking...</span>
-                  </span>
-                  <span class="row-sub" id="play-mods-sub">.MIX staging status pending</span>
-                </div>
-                <button type="button" class="btn btn-secondary" id="btn-play-open-mods">Open</button>
-              </div>
-
-              <div class="row-item">
-                <div class="row-copy">
-                  <span class="row-title">
-                    <span>Tweaks</span>
-                    <span class="row-count-inline tabular-nums" id="play-tweaks-count">Checking...</span>
-                  </span>
-                  <span class="row-sub" id="play-tweaks-sub">Data.mix tweaks status pending</span>
-                </div>
-                <button type="button" class="btn btn-secondary" id="btn-play-open-tweaks">Configure</button>
-              </div>
-
-              <div class="row-item">
-                <div class="row-copy">
-                  <span class="row-title">Startup freeze fix</span>
-                  <span class="row-sub" id="play-firewall-sub">Blocks outbound WRC4.exe traffic (Windows Firewall).</span>
-                </div>
-                <label class="toggle-hit" for="play-firewall-toggle" id="play-firewall-toggle-wrap">
-                  <span class="sr-only">Toggle outbound firewall block (Startup freeze fix)</span>
-                  <input type="checkbox" id="play-firewall-toggle" class="toggle-input" />
-                  <span class="toggle-track" aria-hidden="true"></span>
-                </label>
-              </div>
-              <div id="play-firewall-notice" class="notice-slot" role="status" aria-live="polite"></div>
-
-              <div class="row-item">
-                <div class="row-copy">
-                  <span class="row-title">Skip stock dialog</span>
-                  <span class="row-sub" id="play-asi-sub">Optional embedded version.dll bypasses the setup popup.</span>
-                </div>
-                <div class="inline-control-group" id="play-asi-action-slot">
-                  <button type="button" class="btn btn-secondary" id="btn-play-asi-setup">Set up…</button>
-                  <label class="toggle-hit" for="play-asi-toggle" id="play-asi-toggle-wrap" hidden>
-                    <span class="sr-only">Skip stock WRC 4 setup dialog on launch</span>
-                    <input type="checkbox" id="play-asi-toggle" class="toggle-input" />
-                    <span class="toggle-track" aria-hidden="true"></span>
-                  </label>
-                </div>
-              </div>
-              <div id="play-asi-notice" class="notice-slot" role="status" aria-live="polite"></div>
-
-              <div class="row-item">
-                <div class="row-copy">
-                  <span class="row-title">
-                    <span>Save backups</span>
-                    <span class="row-count-inline tabular-nums" id="play-saves-count">Checking...</span>
-                  </span>
-                  <span class="row-sub" id="play-saves-sub">Local snapshots outside Steam Cloud</span>
-                </div>
-                <div class="inline-control-group">
-                  <button type="button" class="btn btn-secondary" id="btn-play-backup-now">Backup now</button>
-                  <button type="button" class="link-btn" id="btn-play-open-system">Manage</button>
-                </div>
-              </div>
-              <div id="play-saves-notice" class="notice-slot" role="status" aria-live="polite"></div>
-            </div>
-          </div>
         </section>
 
         <!-- View 2: Video & Audio -->
         <section class="view-panel" data-view="video" aria-label="Video and Audio" hidden>
-          <section id="video-renderer-section" class="video-section" aria-labelledby="video-renderer-heading" tabindex="-1">
-            <header class="video-section-header">
-              <h2 id="video-renderer-heading" class="video-section-title">Renderer &amp; Wrapper</h2>
-              <p class="video-section-subtitle">
-                Controls the DirectX 9 translation layer (<code class="mono">d3d9.dll</code>, <code class="mono">dxvk.conf</code>, dgVoodoo2). DXVK settings apply only when DXVK is active.
-              </p>
-            </header>
+          <div class="view-subheader">
+            <div class="view-subheader-inner">
+              <div class="subtab-list" role="tablist" aria-label="Video &amp; Audio sections">
+                <button
+                  type="button"
+                  class="subtab-btn"
+                  role="tab"
+                  id="video-subtab-renderer"
+                  data-video-subtab="renderer"
+                  aria-selected="true"
+                  aria-controls="video-renderer-section"
+                  tabindex="0"
+                >Renderer &amp; Wrapper</button>
+                <button
+                  type="button"
+                  class="subtab-btn"
+                  role="tab"
+                  id="video-subtab-config"
+                  data-video-subtab="config"
+                  aria-selected="false"
+                  aria-controls="video-config-section"
+                  tabindex="-1"
+                >Display &amp; Audio</button>
+              </div>
+            </div>
+          </div>
 
-            <div id="graphics-overlay-warning" class="banner-slot" hidden></div>
-            <div id="graphics-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
+          <section id="video-renderer-section" class="video-section" role="tabpanel" aria-labelledby="video-subtab-renderer" tabindex="-1">
+            <div class="video-panel-inner">
+              <header class="video-section-header">
+                <h2 id="video-renderer-heading" class="video-section-title">Renderer &amp; Wrapper</h2>
+                <p class="video-section-subtitle">
+                  Controls the DirectX 9 translation layer (<code class="mono">d3d9.dll</code>, <code class="mono">dxvk.conf</code>, dgVoodoo2). DXVK settings apply only when DXVK is active.
+                </p>
+              </header>
 
-            <div class="view-stack">
-              <div class="surface">
+              <div id="graphics-overlay-warning" class="banner-slot" hidden></div>
+              <div id="graphics-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
+
+              <div class="open-section">
                 <div class="section-head">
-                  <h3 class="section-title">Vulkan probe and active d3d9.dll slot</h3>
-                  <span id="gfx-vulkan-badge" class="pill pill-info">Pending</span>
+                  <div class="section-title-wrap">
+                    <h3 class="section-title">Vulkan probe and active d3d9.dll slot</h3>
+                    <span id="gfx-vulkan-badge" class="pill pill-info">Pending</span>
+                  </div>
+                  <button type="button" class="btn btn-secondary" id="btn-remove-wrapper" hidden>
+                    <span class="btn-label">Remove wrapper</span>
+                  </button>
                 </div>
-                <dl class="kv-grid">
-                  <div class="kv-row">
-                    <dt>Detected GPU</dt>
-                    <dd><span id="gfx-gpu-name">Not probed</span></dd>
+
+                <dl class="kv-summary-grid">
+                  <div class="kv-summary-item">
+                    <dt>Active d3d9.dll</dt>
+                    <dd><span id="gfx-active-wrapper" class="pill pill-info">Unknown</span></dd>
                   </div>
-                  <div class="kv-row">
-                    <dt>Vulkan API</dt>
-                    <dd><span id="gfx-vulkan-version" class="mono tabular-nums">Not detected</span></dd>
-                  </div>
-                  <div class="kv-row">
+                  <div class="kv-summary-item">
                     <dt>Recommended DXVK</dt>
                     <dd><span id="gfx-recommended-dxvk">None</span></dd>
                   </div>
-                  <div class="kv-row">
-                    <dt>Active d3d9.dll</dt>
-                    <dd class="kv-value-wrap">
-                      <span id="gfx-active-wrapper" class="pill pill-info">Unknown</span>
-                      <button type="button" class="btn btn-secondary" id="btn-remove-wrapper" hidden>
-                        <span class="btn-label">Remove wrapper</span>
-                      </button>
-                    </dd>
-                  </div>
                 </dl>
+
                 <div id="gfx-vulkan-advisory" class="banner-slot" hidden></div>
+
+                <details class="open-details" id="vulkan-probe-details">
+                  <summary>
+                    <span>Vulkan probe details</span>
+                    <svg class="icon chev" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
+                  </summary>
+                  <div class="open-details-body">
+                    <dl class="kv-grid">
+                      <div class="kv-row">
+                        <dt>Detected GPU</dt>
+                        <dd><span id="gfx-gpu-name">Not probed</span></dd>
+                      </div>
+                      <div class="kv-row">
+                        <dt>Vulkan API</dt>
+                        <dd><span id="gfx-vulkan-version" class="mono tabular-nums">Not detected</span></dd>
+                      </div>
+                    </dl>
+                  </div>
+                </details>
               </div>
 
-              <div class="surface">
+              <div class="open-section">
                 <div class="section-head">
                   <div class="section-title-wrap">
-                    <h3 class="section-title">DXVK installer and dxvk.conf</h3>
+                    <h3 class="section-title">Launcher Preferences</h3>
+                    <span class="scope-note">Auto-saved immediately to launcher settings</span>
+                  </div>
+                </div>
+                <div class="two-col-equal">
+                  <div class="field" id="dxvk-gpu-field" hidden>
+                    <label class="field-label" for="dxvk-preferred-gpu">Preferred GPU</label>
+                    <select id="dxvk-preferred-gpu" class="select-input">
+                      <option value="">Auto (Recommended)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="dxvk-hud">DXVK HUD</label>
+                    <select id="dxvk-hud" class="select-input">
+                      <option value="Off">Off</option>
+                      <option value="FpsGpu">FPS + GPU (devinfo,fps)</option>
+                      <option value="Full">Full</option>
+                    </select>
+                  </div>
+                </div>
+                <p class="caption-text">Applies on next launch without modifying <code class="mono">dxvk.conf</code>.</p>
+              </div>
+
+              <div class="open-section">
+                <div class="section-head">
+                  <div class="section-title-wrap">
+                    <h3 class="section-title">dxvk.conf Configuration</h3>
                     <span class="scope-note">d3d9.dll</span>
                   </div>
                 </div>
@@ -429,13 +460,6 @@
 
                 <div id="dxvk-gate-strip" class="setup-strip amber" hidden></div>
 
-                <div class="field" id="dxvk-gpu-field" hidden>
-                  <label class="field-label" for="dxvk-preferred-gpu">Preferred GPU</label>
-                  <select id="dxvk-preferred-gpu" class="select-input">
-                    <option value="">Auto (recommended)</option>
-                  </select>
-                </div>
-
                 <div class="two-col-equal">
                   <div class="field">
                     <label class="field-label" for="dxvk-max-fps">Max frame rate (0 or 30-240)</label>
@@ -443,27 +467,20 @@
                   </div>
                   <div class="field">
                     <label class="field-label" for="dxvk-present-interval">Present interval (-1 to 2)</label>
-                    <select id="dxvk-present-interval" class="select-input tabular-nums">
+                    <select id="dxvk-present-interval" class="select-input tabular-nums" aria-describedby="dxvk-present-interval-hint">
                       <option value="-1">-1 (Use application setting)</option>
                       <option value="0">0 (Immediate / VSync off)</option>
                       <option value="1">1 (VSync)</option>
                       <option value="2">2 (Half refresh VSync)</option>
                     </select>
+                    <span class="field-hint" id="dxvk-present-interval-hint">-1 follows Config.ini VSync; 0, 1, or 2 overrides it when DXVK is active.</span>
                   </div>
                   <div class="field">
                     <label class="field-label" for="dxvk-gpl">Graphics pipeline library</label>
                     <select id="dxvk-gpl" class="select-input">
-                      <option value="Auto">Auto</option>
+                      <option value="Auto">Auto (Recommended)</option>
                       <option value="True">True</option>
                       <option value="False">False</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="dxvk-hud">DXVK HUD</label>
-                    <select id="dxvk-hud" class="select-input">
-                      <option value="Off">Off</option>
-                      <option value="FpsGpu">FPS + GPU (devinfo,fps)</option>
-                      <option value="Full">Full</option>
                     </select>
                   </div>
                   <div class="field">
@@ -502,194 +519,206 @@
                 </div>
               </div>
 
-              <div class="surface">
-                <div class="section-head">
-                  <h3 class="section-title">dgVoodoo2 local x86 import</h3>
-                </div>
-                <p class="section-desc">
-                  Import a local 32-bit (x86) <code class="mono">d3d9.dll</code> from dgVoodoo2 when Vulkan is unavailable or preferred.
-                </p>
-                <div class="picker-stack">
-                  <div class="picker-row">
-                    <span class="picker-label">32-bit d3d9.dll (required)</span>
-                    <span id="dgvoodoo-dll-path" class="mono path-text">No file selected</span>
-                    <button type="button" class="btn btn-secondary" id="btn-pick-dgvoodoo-dll">
-                      <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
-                      <span class="btn-label">Browse DLL…</span>
-                    </button>
-                  </div>
-                  <div class="picker-row">
-                    <span class="picker-label">dgVoodoo.conf (optional)</span>
-                    <span id="dgvoodoo-conf-path" class="mono path-text">None</span>
+              <div class="open-section">
+                <details class="open-details" id="dgvoodoo-details">
+                  <summary>
+                    <span>dgVoodoo2 local x86 import</span>
+                    <svg class="icon chev" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
+                  </summary>
+                  <div class="open-details-body">
+                    <p class="section-desc">
+                      Import a local 32-bit (x86) <code class="mono">d3d9.dll</code> from dgVoodoo2 when Vulkan is unavailable or preferred.
+                    </p>
+                    <div class="picker-stack">
+                      <div class="picker-row">
+                        <span class="picker-label">32-bit d3d9.dll (required)</span>
+                        <span id="dgvoodoo-dll-path" class="mono path-text">No file selected</span>
+                        <button type="button" class="btn btn-secondary" id="btn-pick-dgvoodoo-dll">
+                          <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
+                          <span class="btn-label">Browse DLL…</span>
+                        </button>
+                      </div>
+                      <div class="picker-row">
+                        <span class="picker-label">dgVoodoo.conf (optional)</span>
+                        <span id="dgvoodoo-conf-path" class="mono path-text">None</span>
+                        <div class="inline-actions">
+                          <button type="button" class="btn btn-secondary" id="btn-pick-dgvoodoo-conf">
+                            <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
+                            <span class="btn-label">Browse conf…</span>
+                          </button>
+                          <button type="button" class="btn btn-secondary" id="btn-clear-dgvoodoo-conf" hidden>
+                            <span class="btn-label">Clear</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                     <div class="inline-actions">
-                      <button type="button" class="btn btn-secondary" id="btn-pick-dgvoodoo-conf">
-                        <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
-                        <span class="btn-label">Browse conf…</span>
-                      </button>
-                      <button type="button" class="btn btn-secondary" id="btn-clear-dgvoodoo-conf" hidden>
-                        <span class="btn-label">Clear</span>
+                      <button type="button" class="btn btn-secondary" id="btn-import-dgvoodoo">
+                        <span class="btn-label">Import dgVoodoo2</span>
                       </button>
                     </div>
                   </div>
-                </div>
-                <div class="inline-actions">
-                  <button type="button" class="btn btn-secondary" id="btn-import-dgvoodoo">
-                    <span class="btn-label">Import dgVoodoo2</span>
-                  </button>
-                </div>
+                </details>
               </div>
             </div>
           </section>
 
-          <section id="video-config-section" class="video-section" aria-labelledby="video-config-heading" tabindex="-1">
-            <header class="video-section-header">
-              <h2 id="video-config-heading" class="video-section-title">In-Game Display &amp; Audio</h2>
-              <p class="video-section-subtitle">
-                WRC 4's built-in game settings (<code class="mono">Config.ini</code>), always used regardless of renderer.
-              </p>
-            </header>
+          <section id="video-config-section" class="video-section" role="tabpanel" aria-labelledby="video-subtab-config" tabindex="-1" hidden>
+            <div class="video-config-scroll">
+              <div class="video-panel-inner">
+                <header class="video-section-header">
+                  <h2 id="video-config-heading" class="video-section-title">Display &amp; Audio</h2>
+                  <p class="video-section-subtitle">
+                    WRC 4's built-in display and audio settings (<code class="mono">Config.ini</code>), always used by WRC 4 even when DXVK is active.
+                  </p>
+                </header>
 
-            <div id="config-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
-            <div id="config-readonly-warning" class="banner-slot" hidden></div>
-            <div id="config-cloud-warning" class="banner-slot" hidden></div>
-            <div id="config-tuning-advisory" class="banner-slot" hidden></div>
+                <div id="config-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
+                <div id="config-readonly-warning" class="banner-slot" hidden></div>
+                <div id="config-cloud-warning" class="banner-slot" hidden></div>
+                <div id="config-tuning-advisory" class="banner-slot" hidden></div>
 
-            <form id="config-form" class="view-stack" novalidate>
-              <div class="surface">
-                <div class="section-head">
-                  <div class="section-title-wrap">
-                    <h3 class="section-title">Config.ini target and protection</h3>
+                <form id="config-form" class="open-section-stack" novalidate>
+                  <div class="open-section">
+                    <div class="section-head">
+                      <div class="section-title-wrap">
+                        <h3 class="section-title">Config.ini target and protection</h3>
+                      </div>
+                      <span id="config-file-badge" class="pill pill-info">Pending</span>
+                    </div>
+                    <dl class="kv-grid">
+                      <div class="kv-row">
+                        <dt>Config path</dt>
+                        <dd><span id="config-path-text" class="mono path-text">Detecting...</span></dd>
+                      </div>
+                    </dl>
+                    <label class="checkbox-row" for="cfg-read-only">
+                      <input type="checkbox" id="cfg-read-only" />
+                      <span>Protect Config.ini (Read-Only)</span>
+                    </label>
+                    <p class="caption-text">
+                      Saving creates an immutable baseline at <code class="mono">%APPDATA%\WRC4-Launcher\backups\Config.ini.bak</code> once (kept outside Steam Auto-Cloud's <code class="mono">%APPDATA%\Milestone\WRC4</code> folder).
+                    </p>
                   </div>
-                  <span id="config-file-badge" class="pill pill-info">Pending</span>
-                </div>
-                <dl class="kv-grid">
-                  <div class="kv-row">
-                    <dt>Config path</dt>
-                    <dd><span id="config-path-text" class="mono path-text">Detecting...</span></dd>
+
+                  <div class="open-section">
+                    <div class="section-head">
+                      <h3 class="section-title">Video settings</h3>
+                    </div>
+                    <div class="form-grid-3">
+                      <div class="field">
+                        <label class="field-label" for="cfg-width">Width (px)</label>
+                        <input type="number" id="cfg-width" class="text-input tabular-nums" min="1" max="4294967295" step="1" aria-describedby="cfg-width-hint" required />
+                        <span class="field-hint" id="cfg-width-hint">Common: 1280, 1920, 2560, 3840</span>
+                      </div>
+                      <div class="field">
+                        <label class="field-label" for="cfg-height">Height (px)</label>
+                        <input type="number" id="cfg-height" class="text-input tabular-nums" min="1" max="4294967295" step="1" aria-describedby="cfg-height-hint" required />
+                        <span class="field-hint" id="cfg-height-hint">Common: 720, 1080, 1440, 2160</span>
+                      </div>
+                      <div class="field">
+                        <label class="field-label" for="cfg-refresh-rate">Refresh rate (Hz)</label>
+                        <input type="number" id="cfg-refresh-rate" class="text-input tabular-nums" min="1" max="4294967295" step="1" aria-describedby="cfg-refresh-rate-hint" required />
+                        <span class="field-hint" id="cfg-refresh-rate-hint">Monitor Hz (e.g. 60, 120, 144)</span>
+                      </div>
+                      <div class="field">
+                        <label class="field-label" for="cfg-video-device">Video device ID</label>
+                        <input type="number" id="cfg-video-device" class="text-input tabular-nums" min="0" max="4294967295" step="1" aria-describedby="cfg-video-device-hint" required />
+                        <span class="field-hint" id="cfg-video-device-hint">0 = Primary display adapter (D3D9 index)</span>
+                      </div>
+                      <div class="field">
+                        <label class="field-label" for="cfg-multisample">Anti-aliasing (FSAA / MSAA)</label>
+                        <select id="cfg-multisample" class="select-input tabular-nums" required>
+                          <option value="0">Off (0 — Recommended for DXVK)</option>
+                          <option value="2">2x MSAA (2)</option>
+                          <option value="4">4x MSAA (4)</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label class="field-label" for="cfg-language-id">Language ID</label>
+                        <select id="cfg-language-id" class="select-input tabular-nums" required>
+                          <option value="9">English (9)</option>
+                          <option value="7">German (7)</option>
+                          <option value="12">French (12)</option>
+                          <option value="16">Italian (16)</option>
+                          <option value="10">Spanish (10)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div class="checkbox-grid">
+                      <label class="checkbox-row" for="cfg-widescreen">
+                        <input type="checkbox" id="cfg-widescreen" />
+                        <span>Widescreen</span>
+                      </label>
+                      <label class="checkbox-row" for="cfg-windowed">
+                        <input type="checkbox" id="cfg-windowed" />
+                        <span>Windowed</span>
+                      </label>
+                      <label class="checkbox-row" for="cfg-triple-monitor">
+                        <input type="checkbox" id="cfg-triple-monitor" />
+                        <span>Triple monitor</span>
+                      </label>
+                      <label class="checkbox-row" for="cfg-vsync">
+                        <input type="checkbox" id="cfg-vsync" aria-describedby="cfg-vsync-hint" />
+                        <span>VSync</span>
+                      </label>
+                    </div>
+                    <span class="field-hint" id="cfg-vsync-hint">DXVK Present interval overrides in-game VSync when DXVK is active (-1 follows Config.ini).</span>
                   </div>
-                </dl>
-                <label class="checkbox-row" for="cfg-read-only">
-                  <input type="checkbox" id="cfg-read-only" />
-                  <span>Protect Config.ini (Read-Only)</span>
-                </label>
-                <p class="caption-text">
-                  Saving creates an immutable baseline at <code class="mono">%APPDATA%\WRC4-Launcher\backups\Config.ini.bak</code> once (kept outside Steam Auto-Cloud's <code class="mono">%APPDATA%\Milestone\WRC4</code> folder).
-                </p>
+
+                  <div class="open-section">
+                    <div class="section-head">
+                      <h3 class="section-title">Audio settings</h3>
+                    </div>
+                    <div class="form-grid-3">
+                      <div class="field">
+                        <label class="field-label" for="cfg-audio-device">Audio device ID</label>
+                        <input type="number" id="cfg-audio-device" class="text-input tabular-nums" min="0" max="4294967295" step="1" aria-describedby="cfg-audio-device-hint" required />
+                        <span class="field-hint" id="cfg-audio-device-hint">0 = Default Windows audio device</span>
+                      </div>
+                      <div class="field">
+                        <label class="field-label" for="cfg-voices">Voices</label>
+                        <select id="cfg-voices" class="select-input tabular-nums" required>
+                          <option value="16">16</option>
+                          <option value="32">32 (Default)</option>
+                          <option value="64">64</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label class="field-label" for="cfg-speakers">Speakers</label>
+                        <select id="cfg-speakers" class="select-input" required>
+                          <option value="Mono">Mono</option>
+                          <option value="Stereo">Stereo</option>
+                          <option value="Headphones">Headphones</option>
+                          <option value="Surround">Surround</option>
+                          <option value="5.1">5.1</option>
+                          <option value="7.1">7.1</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="checkbox-grid">
+                      <label class="checkbox-row" for="cfg-mute">
+                        <input type="checkbox" id="cfg-mute" />
+                        <span>Mute audio</span>
+                      </label>
+                    </div>
+                  </div>
+                </form>
               </div>
+            </div>
 
-              <div class="surface">
-                <div class="section-head">
-                  <h3 class="section-title">Video settings</h3>
-                </div>
-                <div class="form-grid-3">
-                  <div class="field">
-                    <label class="field-label" for="cfg-width">Width (px)</label>
-                    <input type="number" id="cfg-width" class="text-input tabular-nums" min="1" max="4294967295" step="1" aria-describedby="cfg-width-hint" required />
-                    <span class="field-hint" id="cfg-width-hint">Common: 1280, 1920, 2560, 3840</span>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="cfg-height">Height (px)</label>
-                    <input type="number" id="cfg-height" class="text-input tabular-nums" min="1" max="4294967295" step="1" aria-describedby="cfg-height-hint" required />
-                    <span class="field-hint" id="cfg-height-hint">Common: 720, 1080, 1440, 2160</span>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="cfg-refresh-rate">Refresh rate (Hz)</label>
-                    <input type="number" id="cfg-refresh-rate" class="text-input tabular-nums" min="1" max="4294967295" step="1" aria-describedby="cfg-refresh-rate-hint" required />
-                    <span class="field-hint" id="cfg-refresh-rate-hint">Monitor Hz (e.g. 60, 120, 144)</span>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="cfg-video-device">Video device ID</label>
-                    <input type="number" id="cfg-video-device" class="text-input tabular-nums" min="0" max="4294967295" step="1" aria-describedby="cfg-video-device-hint" required />
-                    <span class="field-hint" id="cfg-video-device-hint">0 = Primary display adapter (D3D9 index)</span>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="cfg-multisample">Anti-aliasing (FSAA / MSAA)</label>
-                    <select id="cfg-multisample" class="select-input tabular-nums" required>
-                      <option value="0">Off (0)</option>
-                      <option value="2">2x MSAA (2)</option>
-                      <option value="4">4x MSAA (4)</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="cfg-language-id">Language ID</label>
-                    <select id="cfg-language-id" class="select-input tabular-nums" required>
-                      <option value="9">English (9)</option>
-                      <option value="7">German (7)</option>
-                      <option value="12">French (12)</option>
-                      <option value="16">Italian (16)</option>
-                      <option value="10">Spanish (10)</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div class="checkbox-grid">
-                  <label class="checkbox-row" for="cfg-widescreen">
-                    <input type="checkbox" id="cfg-widescreen" />
-                    <span>Widescreen</span>
-                  </label>
-                  <label class="checkbox-row" for="cfg-windowed">
-                    <input type="checkbox" id="cfg-windowed" />
-                    <span>Windowed</span>
-                  </label>
-                  <label class="checkbox-row" for="cfg-triple-monitor">
-                    <input type="checkbox" id="cfg-triple-monitor" />
-                    <span>Triple monitor</span>
-                  </label>
-                  <label class="checkbox-row" for="cfg-vsync">
-                    <input type="checkbox" id="cfg-vsync" />
-                    <span>VSync</span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="surface">
-                <div class="section-head">
-                  <h3 class="section-title">Audio settings</h3>
-                </div>
-                <div class="form-grid-3">
-                  <div class="field">
-                    <label class="field-label" for="cfg-audio-device">Audio device ID</label>
-                    <input type="number" id="cfg-audio-device" class="text-input tabular-nums" min="0" max="4294967295" step="1" aria-describedby="cfg-audio-device-hint" required />
-                    <span class="field-hint" id="cfg-audio-device-hint">0 = Default Windows audio device</span>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="cfg-voices">Voices</label>
-                    <select id="cfg-voices" class="select-input tabular-nums" required>
-                      <option value="16">16</option>
-                      <option value="32">32 (Default)</option>
-                      <option value="64">64</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label class="field-label" for="cfg-speakers">Speakers</label>
-                    <select id="cfg-speakers" class="select-input" required>
-                      <option value="Mono">Mono</option>
-                      <option value="Stereo">Stereo</option>
-                      <option value="Headphones">Headphones</option>
-                      <option value="Surround">Surround</option>
-                      <option value="5.1">5.1</option>
-                      <option value="7.1">7.1</option>
-                    </select>
-                  </div>
-                </div>
-                <div class="checkbox-grid">
-                  <label class="checkbox-row" for="cfg-mute">
-                    <input type="checkbox" id="cfg-mute" />
-                    <span>Mute audio</span>
-                  </label>
-                </div>
-              </div>
-
-              <div class="form-footer-actions">
-                <button type="submit" class="btn btn-primary" id="btn-save-config">
-                  <svg class="icon" aria-hidden="true"><use href="#icon-save"></use></svg>
-                  <span class="btn-label">Save Config.ini</span>
-                </button>
+            <footer class="docked-footer" aria-label="Config.ini actions">
+              <div class="docked-footer-inner">
                 <button type="button" class="btn btn-secondary" id="btn-reset-config">
                   <span class="btn-label">Discard unsaved edits</span>
                 </button>
+                <button type="submit" form="config-form" class="btn btn-primary" id="btn-save-config">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-save"></use></svg>
+                  <span class="btn-label">Save Config.ini</span>
+                </button>
               </div>
-            </form>
+            </footer>
           </section>
         </section>
 
@@ -697,48 +726,51 @@
         <section class="view-panel" data-view="mods" aria-label="Mods" hidden>
           <div id="staging-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
 
-          <div class="surface">
-            <div class="section-head">
-              <div class="section-title-wrap">
-                <h2 class="section-title">Allowlisted .MIX targets</h2>
-                <span class="scope-note">Build 206910</span>
-              </div>
+          <div class="toolbar-row">
+            <div class="toolbar-left">
+              <h2 class="video-section-title">Mods</h2>
               <span id="staging-count-badge" class="pill pill-info tabular-nums">0 / 0 replaced</span>
-            </div>
-            <dl class="kv-grid">
-              <div class="kv-row">
-                <dt>Staging folder</dt>
-                <dd><span id="staging-dir-text" class="mono path-text">Not available</span></dd>
-              </div>
-              <div class="kv-row">
-                <dt>Vanilla backup</dt>
-                <dd><span id="staging-backup-text" class="mono path-text">Not available</span></dd>
-              </div>
-            </dl>
-
-            <div class="staging-toolbar">
               <div class="field staging-search-field">
                 <label for="staging-search" class="sr-only">Filter .mix target</label>
-                <input type="search" id="staging-search" class="text-input" placeholder="Search by file or description (e.g. Data.mix, Finland)" />
+                <input type="search" id="staging-search" class="text-input search-input" placeholder="Search by file or description (e.g. Data.mix, Finland)" />
               </div>
-              <div class="scope-pills" role="group" aria-label="Filter targets by scope">
-                <button type="button" class="pill-btn is-active" data-scope="all" id="scope-all" aria-pressed="true">
-                  <span class="btn-label">All (0)</span>
-                </button>
-                <button type="button" class="pill-btn" data-scope="staged" id="scope-staged" aria-pressed="false">
-                  <span class="btn-label">Replaced (0)</span>
-                </button>
-                <button type="button" class="pill-btn" data-scope="root" id="scope-root" aria-pressed="false">
-                  <span class="btn-label">Root (0)</span>
-                </button>
-                <button type="button" class="pill-btn" data-scope="tracks" id="scope-tracks" aria-pressed="false">
-                  <span class="btn-label">Tracks (0)</span>
-                </button>
-              </div>
+            </div>
+            <div class="scope-pills segmented-inline" role="group" aria-label="Filter targets by scope">
+              <button type="button" class="pill-btn is-active" data-scope="all" id="scope-all" aria-pressed="true">
+                <span class="btn-label">All (0)</span>
+              </button>
+              <button type="button" class="pill-btn" data-scope="staged" id="scope-staged" aria-pressed="false">
+                <span class="btn-label">Replaced (0)</span>
+              </button>
+              <button type="button" class="pill-btn" data-scope="root" id="scope-root" aria-pressed="false">
+                <span class="btn-label">Root (0)</span>
+              </button>
+              <button type="button" class="pill-btn" data-scope="tracks" id="scope-tracks" aria-pressed="false">
+                <span class="btn-label">Tracks (0)</span>
+              </button>
             </div>
           </div>
 
-          <div class="surface table-surface">
+          <details class="open-details" id="staging-paths-details">
+            <summary>
+              <span>Staging and vanilla backup paths</span>
+              <svg class="icon chev" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
+            </summary>
+            <div class="open-details-body">
+              <dl class="kv-grid">
+                <div class="kv-row">
+                  <dt>Staging folder</dt>
+                  <dd><span id="staging-dir-text" class="mono path-text">Not available</span></dd>
+                </div>
+                <div class="kv-row">
+                  <dt>Vanilla backup</dt>
+                  <dd><span id="staging-backup-text" class="mono path-text">Not available</span></dd>
+                </div>
+              </dl>
+            </div>
+          </details>
+
+          <div class="table-open">
             <div class="table-wrap staging-table-container">
               <table class="data-table staging-table">
                 <caption class="sr-only">Allowlisted .MIX mod staging targets</caption>
@@ -760,410 +792,487 @@
 
         <!-- View 4: Tweaks -->
         <section class="view-panel" data-view="tweaks" aria-label="Tweaks" hidden>
-          <div id="tweaks-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
-          <div id="tweaks-drift-banner" class="banner-slot" hidden></div>
-          <div id="tweaks-sha-banner" class="banner-slot" hidden></div>
-          <div id="tweaks-mod-advisory" class="banner-slot" hidden></div>
-
-          <div class="surface">
-            <div class="section-head">
-              <div class="section-title-wrap">
-                <h2 class="section-title">Data.mix composition</h2>
+          <div class="view-subheader">
+            <div class="view-subheader-inner">
+              <div class="comp-bar">
+                <h2 class="comp-title">Data.mix Tweaks</h2>
+                <span id="tweaks-state-badge" class="pill pill-info">Pending</span>
+                <span class="comp-meta">
+                  <span class="comp-meta-label">Base:</span>
+                  <span id="tweaks-base-source">Detecting...</span>
+                </span>
+                <span class="comp-meta">
+                  <span class="comp-meta-label">Active:</span>
+                  <span id="tweaks-active-count" class="tabular-nums">0</span>
+                </span>
               </div>
-              <span id="tweaks-state-badge" class="pill pill-info">Pending</span>
+              <div class="subheader-status">
+                <span id="tweaks-dirty-pill" class="pill pill-muted" role="status" aria-live="polite">Vanilla</span>
+              </div>
             </div>
-            <dl class="kv-grid">
-              <div class="kv-row">
-                <dt>Base archive</dt>
-                <dd><span id="tweaks-base-source">Detecting...</span></dd>
-              </div>
-              <div class="kv-row">
-                <dt>Active tweaks</dt>
-                <dd><span id="tweaks-active-count" class="tabular-nums">0</span></dd>
-              </div>
-            </dl>
-            <p class="caption-text">
-              Patches verified <code class="mono">DATA\*.BML</code> configuration nodes only; car physics (<code class="mono">DATA\PHYSICS\*</code>) remain untouched.
-            </p>
           </div>
 
-          <form id="tweaks-form" class="view-stack" novalidate>
-            <div class="surface">
-              <div class="section-head">
-                <h2 class="section-title">Startup and visual polish</h2>
-              </div>
-              <div class="tweaks-toggle-list">
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-skip-intro">
-                    <input type="checkbox" id="tweak-skip-intro" name="skipIntro" aria-describedby="tweak-skip-intro-hint" />
-                    <span>Skip intro and legal splash</span>
-                  </label>
-                  <span class="field-hint" id="tweak-skip-intro-hint">Skips startup logos and goes straight to the main menu.</span>
+          <div class="tweaks-scroll">
+            <div class="tweaks-panel-inner">
+              <div id="tweaks-notice-slot" class="notice-slot" role="status" aria-live="polite"></div>
+              <div id="tweaks-drift-banner" class="banner-slot" hidden></div>
+              <div id="tweaks-sha-banner" class="banner-slot" hidden></div>
+              <div id="tweaks-mod-advisory" class="banner-slot" hidden></div>
+
+              <p class="caption-text">
+                Patches verified <code class="mono">DATA\*.BML</code> configuration nodes only; car physics (<code class="mono">DATA\PHYSICS\*</code>) remain untouched.
+              </p>
+
+              <form id="tweaks-form" class="open-section-stack" novalidate>
+                <div class="open-section">
+                  <div class="section-head">
+                    <div class="section-title-wrap">
+                      <h3 class="section-title">Quick Polish</h3>
+                      <span class="scope-note">Startup and windshield cleanup</span>
+                    </div>
+                  </div>
+                  <div class="tweak-grid-3">
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-skip-intro">
+                        <input type="checkbox" id="tweak-skip-intro" name="skipIntro" aria-describedby="tweak-skip-intro-hint" />
+                        <span>Skip intro and legal splash</span>
+                      </label>
+                      <span class="field-hint" id="tweak-skip-intro-hint">Skips startup logos and goes straight to the main menu.</span>
+                    </div>
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-no-waterdrops">
+                        <input type="checkbox" id="tweak-no-waterdrops" name="disableWaterDrops" aria-describedby="tweak-no-waterdrops-hint" />
+                        <span>Disable windshield and camera water drops</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-waterdrops-hint">Omits WaterDrops and WaterDropsCockpit droplet passes.</span>
+                    </div>
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-clean-car">
+                        <input type="checkbox" id="tweak-clean-car" name="cleanCar" aria-describedby="tweak-clean-car-hint" />
+                        <span>Clean car (disable body dirt)</span>
+                      </label>
+                      <span class="field-hint" id="tweak-clean-car-hint">Prevents mud and dust buildup on car bodywork during stages.</span>
+                    </div>
+                  </div>
                 </div>
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-no-waterdrops">
-                    <input type="checkbox" id="tweak-no-waterdrops" name="disableWaterDrops" aria-describedby="tweak-no-waterdrops-hint" />
-                    <span>Disable windshield and camera water drops</span>
-                  </label>
-                  <span class="field-hint" id="tweak-no-waterdrops-hint">Omits WaterDrops and WaterDropsCockpit droplet passes.</span>
+
+                <div class="open-section">
+                  <div class="section-head">
+                    <div class="section-title-wrap">
+                      <h3 class="section-title">PostFX, shadows &amp; world</h3>
+                      <span class="scope-note">Post-processing pipeline and scene density</span>
+                    </div>
+                  </div>
+                  <div class="tweak-matrix-2">
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-no-bloom">
+                        <input type="checkbox" id="tweak-no-bloom" name="disableBloom" aria-describedby="tweak-no-bloom-hint" />
+                        <span>Disable bloom</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-bloom-hint">Also disables dynamic auto-exposure (falls back cleanly to static CLUT lighting).</span>
+                    </div>
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-no-dof">
+                        <input type="checkbox" id="tweak-no-dof" name="disableDof" aria-describedby="tweak-no-dof-hint" />
+                        <span>Disable depth of field</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-dof-hint">Removes camera blur pass during races and replays.</span>
+                    </div>
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-no-motion-blur">
+                        <input type="checkbox" id="tweak-no-motion-blur" name="disableMotionBlur" aria-describedby="tweak-no-motion-blur-hint" />
+                        <span>Disable motion blur</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-motion-blur-hint">Removes speed motion blur; also disables bloom to prevent pitch-black stage lighting.</span>
+                    </div>
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-no-lens-flare">
+                        <input type="checkbox" id="tweak-no-lens-flare" name="disableLensFlare" aria-describedby="tweak-no-lens-flare-hint" />
+                        <span>Disable lens flare</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-lens-flare-hint">Removes sun glare and lens flare sprites.</span>
+                    </div>
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-no-vignetting">
+                        <input type="checkbox" id="tweak-no-vignetting" name="disableVignetting" aria-describedby="tweak-no-vignetting-hint" />
+                        <span>Disable vignetting</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-vignetting-hint">Removes darkened screen edge vignette.</span>
+                    </div>
+                    <div class="tweak-option flat-row">
+                      <label class="checkbox-row" for="tweak-no-grass">
+                        <input type="checkbox" id="tweak-no-grass" name="disableGroundGrass" aria-describedby="tweak-no-grass-hint" />
+                        <span>Disable ground grass</span>
+                      </label>
+                      <span class="field-hint" id="tweak-no-grass-hint">Omits ground grass clutter while keeping trees and bushes intact.</span>
+                    </div>
+                  </div>
+
+                  <div class="two-col-equal">
+                    <fieldset class="segmented-fieldset" id="tweak-shadow-fieldset" aria-describedby="tweak-shadow-hint">
+                      <legend class="segmented-legend">Dynamic shadow quality</legend>
+                      <div class="segmented-group">
+                        <label class="segmented-option" for="tweak-shadow-off">
+                          <input type="radio" id="tweak-shadow-off" name="tweakShadowQuality" value="Off" class="sr-only" />
+                          <span>Off</span>
+                        </label>
+                        <label class="segmented-option" for="tweak-shadow-low">
+                          <input type="radio" id="tweak-shadow-low" name="tweakShadowQuality" value="Low" class="sr-only" />
+                          <span>Low</span>
+                        </label>
+                        <label class="segmented-option" for="tweak-shadow-stock">
+                          <input type="radio" id="tweak-shadow-stock" name="tweakShadowQuality" value="Stock" class="sr-only" checked />
+                          <span>Stock</span>
+                        </label>
+                        <label class="segmented-option" for="tweak-shadow-high">
+                          <input type="radio" id="tweak-shadow-high" name="tweakShadowQuality" value="High" class="sr-only" />
+                          <span>High</span>
+                        </label>
+                      </div>
+                      <p id="tweak-shadow-hint" class="field-hint">
+                        Off disables dynamic car/object shadows only; baked track lightmaps remain. Low = 896×448, Stock = 1792×896, High = 2048×1024.
+                      </p>
+                    </fieldset>
+
+                    <div class="field">
+                      <label class="field-label" for="tweak-reflections-quality">Reflections &amp; mirror quality</label>
+                      <select id="tweak-reflections-quality" name="reflectionsQuality" class="select-input" aria-describedby="tweak-reflections-hint">
+                        <option value="Stock">Stock</option>
+                        <option value="Performance">Performance</option>
+                      </select>
+                      <span class="field-hint" id="tweak-reflections-hint">Performance halves environment cube-map and rear-view mirror render target resolutions.</span>
+                    </div>
+                  </div>
                 </div>
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-clean-car">
-                    <input type="checkbox" id="tweak-clean-car" name="cleanCar" aria-describedby="tweak-clean-car-hint" />
-                    <span>Clean car (disable body dirt)</span>
-                  </label>
-                  <span class="field-hint" id="tweak-clean-car-hint">Prevents mud and dust buildup on car bodywork during stages.</span>
+
+                <div class="open-section">
+                  <div class="section-head">
+                    <div class="section-title-wrap">
+                      <h3 class="section-title">Cockpit camera</h3>
+                      <span class="scope-note">CAMERAS.BML driver view framing and motion</span>
+                    </div>
+                  </div>
+                  <div class="two-col-equal">
+                    <div class="field">
+                      <label class="field-label" for="tweak-cockpit-fov">Cockpit field of view</label>
+                      <select id="tweak-cockpit-fov" name="cockpitFov" class="select-input" aria-describedby="tweak-cockpit-fov-hint">
+                        <option value="Stock">Stock (60°–75°)</option>
+                        <option value="Wide">Wide (66°–76°)</option>
+                        <option value="ExtraWide">Extra Wide (70°–78°)</option>
+                      </select>
+                      <span class="field-hint" id="tweak-cockpit-fov-hint" aria-live="polite">Widens interior cockpit cameras without changing bonnet or chase views.</span>
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="tweak-cockpit-inertia">Cockpit head inertia</label>
+                      <select id="tweak-cockpit-inertia" name="cockpitHeadInertia" class="select-input" aria-describedby="tweak-cockpit-inertia-hint">
+                        <option value="Stock">Stock (0.47)</option>
+                        <option value="Dynamic">Dynamic (0.75)</option>
+                        <option value="Aggressive">Aggressive (1.0)</option>
+                      </select>
+                      <span class="field-hint" id="tweak-cockpit-inertia-hint">Increases cockpit camera head-motion response under acceleration and braking.</span>
+                    </div>
+                  </div>
                 </div>
-              </div>
+
+                <div class="open-section">
+                  <details id="tweaks-details" class="open-details">
+                    <summary>
+                      <span>Technical telemetry (patched .BML paths and SHA-256)</span>
+                      <svg class="icon chev" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
+                    </summary>
+                    <div class="open-details-body">
+                      <dl class="kv-grid">
+                        <div class="kv-row">
+                          <dt>Allowed .BML files</dt>
+                          <dd>
+                            <span class="mono path-text">
+                              DATA\FSM\INITPHASE.BML, DATA\RENDERPIPELINE_GAMEWORLD.BML, DATA\RENDERTARGETCONFIGURATION.BML, DATA\DIRTPROPERTIES.BML, DATA\CAMERAS\CAMERAS.BML (DATA\PHYSICS\* untouched)
+                            </span>
+                          </dd>
+                        </div>
+                        <div class="kv-row">
+                          <dt>Deploy mode</dt>
+                          <dd><span id="tweaks-deploy-mode">None</span></dd>
+                        </div>
+                        <div class="kv-row">
+                          <dt>Live Data.mix SHA-256</dt>
+                          <dd><span id="tweaks-live-sha" class="mono path-text">Unavailable</span></dd>
+                        </div>
+                        <div class="kv-row">
+                          <dt>Expected SHA-256</dt>
+                          <dd><span id="tweaks-expected-sha" class="mono path-text">Unavailable</span></dd>
+                        </div>
+                        <div class="kv-row">
+                          <dt>Composed archive</dt>
+                          <dd><span id="tweaks-composed-path" class="mono path-text">Unavailable</span></dd>
+                        </div>
+                        <div class="kv-row">
+                          <dt>Manifest</dt>
+                          <dd><span id="tweaks-manifest-path" class="mono path-text">Unavailable</span></dd>
+                        </div>
+                      </dl>
+                    </div>
+                  </details>
+                </div>
+              </form>
             </div>
+          </div>
 
-            <div class="surface">
-              <div class="section-head">
-                <h2 class="section-title">Graphics, shadows &amp; world</h2>
-              </div>
-              <div class="tweaks-postfx-grid">
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-no-bloom">
-                    <input type="checkbox" id="tweak-no-bloom" name="disableBloom" aria-describedby="tweak-no-bloom-hint" />
-                    <span>Disable bloom</span>
-                  </label>
-                  <span class="field-hint" id="tweak-no-bloom-hint">Also disables dynamic auto-exposure (falls back cleanly to static CLUT lighting).</span>
-                </div>
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-no-dof">
-                    <input type="checkbox" id="tweak-no-dof" name="disableDof" aria-describedby="tweak-no-dof-hint" />
-                    <span>Disable depth of field</span>
-                  </label>
-                  <span class="field-hint" id="tweak-no-dof-hint">Removes camera blur pass during races and replays.</span>
-                </div>
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-no-motion-blur">
-                    <input type="checkbox" id="tweak-no-motion-blur" name="disableMotionBlur" aria-describedby="tweak-no-motion-blur-hint" />
-                    <span>Disable motion blur</span>
-                  </label>
-                  <span class="field-hint" id="tweak-no-motion-blur-hint">Removes speed motion blur; also disables bloom to prevent pitch-black stage lighting.</span>
-                </div>
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-no-lens-flare">
-                    <input type="checkbox" id="tweak-no-lens-flare" name="disableLensFlare" aria-describedby="tweak-no-lens-flare-hint" />
-                    <span>Disable lens flare</span>
-                  </label>
-                  <span class="field-hint" id="tweak-no-lens-flare-hint">Removes sun glare and lens flare sprites.</span>
-                </div>
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-no-vignetting">
-                    <input type="checkbox" id="tweak-no-vignetting" name="disableVignetting" aria-describedby="tweak-no-vignetting-hint" />
-                    <span>Disable vignetting</span>
-                  </label>
-                  <span class="field-hint" id="tweak-no-vignetting-hint">Removes darkened screen edge vignette.</span>
-                </div>
-                <div class="tweak-option">
-                  <label class="checkbox-row" for="tweak-no-grass">
-                    <input type="checkbox" id="tweak-no-grass" name="disableGroundGrass" aria-describedby="tweak-no-grass-hint" />
-                    <span>Disable ground grass</span>
-                  </label>
-                  <span class="field-hint" id="tweak-no-grass-hint">Omits ground grass clutter while keeping trees and bushes intact.</span>
-                </div>
-              </div>
-
-              <fieldset class="segmented-fieldset" id="tweak-shadow-fieldset" aria-describedby="tweak-shadow-hint">
-                <legend class="segmented-legend">Dynamic shadow quality</legend>
-                <div class="segmented-group">
-                  <label class="segmented-option" for="tweak-shadow-off">
-                    <input type="radio" id="tweak-shadow-off" name="tweakShadowQuality" value="Off" class="sr-only" />
-                    <span>Off</span>
-                  </label>
-                  <label class="segmented-option" for="tweak-shadow-low">
-                    <input type="radio" id="tweak-shadow-low" name="tweakShadowQuality" value="Low" class="sr-only" />
-                    <span>Low</span>
-                  </label>
-                  <label class="segmented-option" for="tweak-shadow-stock">
-                    <input type="radio" id="tweak-shadow-stock" name="tweakShadowQuality" value="Stock" class="sr-only" checked />
-                    <span>Stock</span>
-                  </label>
-                  <label class="segmented-option" for="tweak-shadow-high">
-                    <input type="radio" id="tweak-shadow-high" name="tweakShadowQuality" value="High" class="sr-only" />
-                    <span>High</span>
-                  </label>
-                </div>
-                <p id="tweak-shadow-hint" class="field-hint">
-                  Off disables dynamic car/object shadows only; baked track lightmaps remain. Low = 896×448, Stock = 1792×896, High = 2048×1024.
-                </p>
-              </fieldset>
-
-              <div class="section-divider" aria-hidden="true"></div>
-
-              <div class="field">
-                <label class="field-label" for="tweak-reflections-quality">Reflections &amp; mirror quality</label>
-                <select id="tweak-reflections-quality" name="reflectionsQuality" class="select-input" aria-describedby="tweak-reflections-hint">
-                  <option value="Stock">Stock</option>
-                  <option value="Performance">Performance</option>
-                </select>
-                <span class="field-hint" id="tweak-reflections-hint">Performance halves environment cube-map and rear-view mirror render target resolutions.</span>
-              </div>
+          <footer class="docked-footer" aria-label="Data.mix tweaks actions">
+            <div class="docked-footer-inner">
+              <button type="button" class="btn btn-danger" id="btn-reset-tweaks">
+                <span class="btn-label">Reset to Vanilla</span>
+              </button>
+              <button type="button" class="btn btn-secondary" id="btn-discard-tweaks">
+                <span class="btn-label">Discard edits</span>
+              </button>
+              <button type="submit" form="tweaks-form" class="btn btn-primary" id="btn-apply-tweaks">
+                <svg class="icon" aria-hidden="true"><use href="#icon-save"></use></svg>
+                <span class="btn-label">Apply Tweaks</span>
+              </button>
             </div>
-
-            <div class="surface">
-              <div class="section-head">
-                <h2 class="section-title">Cockpit camera</h2>
-              </div>
-              <div class="two-col-equal">
-                <div class="field">
-                  <label class="field-label" for="tweak-cockpit-fov">Cockpit field of view</label>
-                  <select id="tweak-cockpit-fov" name="cockpitFov" class="select-input" aria-describedby="tweak-cockpit-fov-hint">
-                    <option value="Stock">Stock (60°–75°)</option>
-                    <option value="Wide">Wide (66°–76°)</option>
-                    <option value="ExtraWide">Extra Wide (70°–78°)</option>
-                  </select>
-                  <span class="field-hint" id="tweak-cockpit-fov-hint" aria-live="polite">Widens interior cockpit cameras without changing bonnet or chase views.</span>
-                </div>
-                <div class="field">
-                  <label class="field-label" for="tweak-cockpit-inertia">Cockpit head inertia</label>
-                  <select id="tweak-cockpit-inertia" name="cockpitHeadInertia" class="select-input" aria-describedby="tweak-cockpit-inertia-hint">
-                    <option value="Stock">Stock (0.47)</option>
-                    <option value="Dynamic">Dynamic (0.75)</option>
-                    <option value="Aggressive">Aggressive (1.0)</option>
-                  </select>
-                  <span class="field-hint" id="tweak-cockpit-inertia-hint">Increases cockpit camera head-motion response under acceleration and braking.</span>
-                </div>
-              </div>
-            </div>
-
-            <details id="tweaks-details" class="tweaks-details surface">
-              <summary class="tweaks-details-summary">Technical telemetry (patched .BML paths and SHA-256)</summary>
-              <div class="tweaks-details-body">
-                <dl class="kv-grid">
-                  <div class="kv-row">
-                    <dt>Allowed .BML files</dt>
-                    <dd>
-                      <span class="mono path-text">
-                        DATA\FSM\INITPHASE.BML, DATA\RENDERPIPELINE_GAMEWORLD.BML, DATA\RENDERTARGETCONFIGURATION.BML, DATA\DIRTPROPERTIES.BML, DATA\CAMERAS\CAMERAS.BML (DATA\PHYSICS\* untouched)
-                      </span>
-                    </dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>Deploy mode</dt>
-                    <dd><span id="tweaks-deploy-mode">None</span></dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>Live Data.mix SHA-256</dt>
-                    <dd><span id="tweaks-live-sha" class="mono path-text">Unavailable</span></dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>Expected SHA-256</dt>
-                    <dd><span id="tweaks-expected-sha" class="mono path-text">Unavailable</span></dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>Composed archive</dt>
-                    <dd><span id="tweaks-composed-path" class="mono path-text">Unavailable</span></dd>
-                  </div>
-                  <div class="kv-row">
-                    <dt>Manifest</dt>
-                    <dd><span id="tweaks-manifest-path" class="mono path-text">Unavailable</span></dd>
-                  </div>
-                </dl>
-              </div>
-            </details>
-
-            <div class="tweaks-action-bar">
-              <span id="tweaks-dirty-pill" class="pill pill-muted" role="status" aria-live="polite">Vanilla</span>
-              <div class="tweaks-action-buttons">
-                <button type="submit" class="btn btn-primary" id="btn-apply-tweaks">
-                  <svg class="icon" aria-hidden="true"><use href="#icon-save"></use></svg>
-                  <span class="btn-label">Apply Tweaks</span>
-                </button>
-                <button type="button" class="btn btn-secondary" id="btn-discard-tweaks">
-                  <span class="btn-label">Discard edits</span>
-                </button>
-                <button type="button" class="btn btn-secondary" id="btn-reset-tweaks">
-                  <span class="btn-label">Reset to Vanilla</span>
-                </button>
-              </div>
-            </div>
-          </form>
+          </footer>
         </section>
 
         <!-- View 5: System -->
         <section class="view-panel" data-view="system" aria-label="System" hidden>
-          <div class="view-stack">
-            <div class="surface">
-              <div class="section-head">
-                <h2 class="section-title">Game installation and Steam</h2>
-                <button type="button" class="btn btn-secondary" id="btn-browse-game-dir">
-                  <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
-                  <span class="btn-label">Change folder…</span>
-                </button>
-              </div>
-              <dl class="kv-grid">
-                <div class="kv-row">
-                  <dt>Install folder</dt>
-                  <dd class="kv-value-wrap">
-                    <span id="env-game-dir" class="mono path-text">Detecting...</span>
-                    <span id="env-game-dir-source" class="pill pill-info">Pending</span>
-                  </dd>
-                </div>
-                <div class="kv-row">
-                  <dt>Steam session</dt>
-                  <dd class="kv-value-wrap">
-                    <span id="env-steam-status" class="pill pill-info">Checking...</span>
-                    <span id="env-steam-cloud-badge" class="pill pill-amber" hidden>Steam Cloud active</span>
-                  </dd>
-                </div>
-              </dl>
-              <div id="preflight-dir-notice" class="notice-slot" role="status" aria-live="polite"></div>
-            </div>
-
-            <div class="two-col-equal">
-              <div class="surface">
-                <div class="section-head">
-                  <h2 class="section-title">Outbound firewall</h2>
-                  <span id="firewall-state-badge" class="pill pill-info">Checking...</span>
-                </div>
-                <p class="section-desc">
-                  Blocks outbound WRC4.exe traffic via Windows Firewall rule
-                  <code class="mono">WRC4-Launcher Outbound Block (WRC4.exe)</code> to prevent startup hangs.
-                </p>
-                <div class="inline-actions">
-                  <button type="button" class="btn btn-secondary" id="btn-firewall-enable">
-                    <svg class="icon" aria-hidden="true"><use href="#icon-shield"></use></svg>
-                    <span class="btn-label">Enable block (UAC)</span>
-                  </button>
-                  <button type="button" class="btn btn-secondary" id="btn-firewall-disable">
-                    <span class="btn-label">Remove block (UAC)</span>
-                  </button>
-                </div>
-                <p id="firewall-rules-detail" class="caption-text mono" hidden></p>
-                <div id="firewall-notice" class="notice-slot" role="status" aria-live="polite"></div>
-              </div>
-
-              <div class="surface" id="asi-bypass-section">
-                <div class="section-head">
-                  <h2 class="section-title">Stock dialog bypass</h2>
-                  <span id="asi-state-badge" class="pill pill-info">Checking...</span>
-                </div>
-                <p id="asi-state-detail" class="section-desc">
-                  Optional embedded <code class="mono">version.dll</code> ASI proxy skips the stock WRC 4 configuration dialog on launch when enabled.
-                </p>
-                <label class="checkbox-row" for="asi-skip-dialog-toggle">
-                  <input type="checkbox" id="asi-skip-dialog-toggle" />
-                  <span>Skip stock WRC 4 setup dialog on launch</span>
-                </label>
-                <div class="inline-actions">
-                  <button type="button" class="btn btn-secondary" id="btn-asi-deploy">
-                    <span class="btn-label">Set up…</span>
-                  </button>
-                  <button type="button" class="btn btn-secondary" id="btn-asi-remove">
-                    <span class="btn-label">Remove version.dll</span>
-                  </button>
-                </div>
-                <div id="asi-notice" class="notice-slot" role="status" aria-live="polite"></div>
+          <div class="view-subheader">
+            <div class="view-subheader-inner">
+              <div class="subtab-list" role="tablist" aria-label="System sections">
+                <button
+                  type="button"
+                  class="subtab-btn"
+                  role="tab"
+                  id="system-subtab-env"
+                  data-system-subtab="env"
+                  aria-selected="true"
+                  aria-controls="system-env-panel"
+                  tabindex="0"
+                >Environment &amp; Fixes</button>
+                <button
+                  type="button"
+                  class="subtab-btn"
+                  role="tab"
+                  id="system-subtab-saves"
+                  data-system-subtab="saves"
+                  aria-selected="false"
+                  aria-controls="save-snapshots-section"
+                  tabindex="-1"
+                >Save Snapshots</button>
               </div>
             </div>
+          </div>
 
-            <div class="surface">
-              <div class="section-head">
-                <h2 class="section-title">CPU scheduling and launch affinity</h2>
-                <span id="cpu-topology-summary" class="pill pill-info tabular-nums">Probing...</span>
-              </div>
-              <p id="cpu-topology-detail" class="section-desc tabular-nums">
-                Detecting processor topology...
-              </p>
-              <fieldset class="radio-group" id="affinity-fieldset">
-                <legend class="sr-only">CPU affinity mode</legend>
-                <label class="radio-option" for="affinity-default">
-                  <input type="radio" id="affinity-default" name="affinityMode" value="Default" />
-                  <span class="radio-option-text">
-                    <span class="radio-option-title">Windows default (no pinning)</span>
-                    <span class="radio-option-hint">Recommended for uniform CPUs or OS-managed scheduling.</span>
-                  </span>
-                </label>
-                <label class="radio-option" for="affinity-soft">
-                  <input type="radio" id="affinity-soft" name="affinityMode" value="SoftPCores" />
-                  <span class="radio-option-text">
-                    <span class="radio-option-title">Soft P-core preference</span>
-                    <span class="radio-option-hint">Assigns Performance-core CPU Sets on hybrid processors without locking out E-cores.</span>
-                  </span>
-                </label>
-                <label class="radio-option" for="affinity-hard">
-                  <input type="radio" id="affinity-hard" name="affinityMode" value="HardPCoresCap" />
-                  <span class="radio-option-text">
-                    <span class="radio-option-title">Hard P-core cap</span>
-                    <span class="radio-option-hint" id="affinity-hardcap-hint">Pins process affinity mask strictly to P-cores (single processor group, up to 64 logical CPUs).</span>
-                  </span>
-                </label>
-              </fieldset>
-            </div>
+          <div class="system-scroll">
+            <div class="system-panel-inner">
+              <div id="system-env-panel" class="system-panel open-section-stack" role="tabpanel" aria-labelledby="system-subtab-env" tabindex="-1">
+                <div class="open-section">
+                  <div class="section-head">
+                    <div class="section-title-wrap">
+                      <h2 class="section-title">Game installation and Steam</h2>
+                      <span id="env-steam-status" class="pill pill-info">Checking...</span>
+                      <span id="env-steam-cloud-badge" class="pill pill-amber" hidden>Steam Cloud active</span>
+                    </div>
+                    <button type="button" class="btn btn-secondary" id="btn-browse-game-dir">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg>
+                      <span class="btn-label">Change folder…</span>
+                    </button>
+                  </div>
+                  <dl class="kv-grid">
+                    <div class="kv-row">
+                      <dt>Install folder</dt>
+                      <dd class="kv-value-wrap">
+                        <span id="env-game-dir" class="mono path-text">Detecting...</span>
+                        <span id="env-game-dir-source" class="pill pill-info">Pending</span>
+                      </dd>
+                    </div>
+                  </dl>
+                  <div id="preflight-dir-notice" class="notice-slot" role="status" aria-live="polite"></div>
+                </div>
 
-            <div class="surface" id="post-launch-section">
-              <div class="section-head">
-                <h2 class="section-title">Launcher behavior on game start</h2>
-                <span id="post-launch-badge" class="pill pill-info">Keep open</span>
-              </div>
-              <p class="section-desc">
-                Choose what WRC 4 Launcher does after <code class="mono">WRC4.exe</code> starts successfully.
-              </p>
-              <div class="segmented" role="radiogroup" aria-label="Post-launch launcher behavior">
-                <label class="segmented-radio-opt" for="post-launch-keep-open">
-                  <input type="radio" id="post-launch-keep-open" name="postLaunchBehavior" value="KeepOpen" class="sr-only" checked />
-                  <span>Keep open</span>
-                </label>
-                <label class="segmented-radio-opt" for="post-launch-minimize">
-                  <input type="radio" id="post-launch-minimize" name="postLaunchBehavior" value="Minimize" class="sr-only" />
-                  <span>Minimize</span>
-                </label>
-                <label class="segmented-radio-opt" for="post-launch-close">
-                  <input type="radio" id="post-launch-close" name="postLaunchBehavior" value="Close" class="sr-only" />
-                  <span>Close</span>
-                </label>
-              </div>
-              <div id="post-launch-notice" class="notice-slot" role="status" aria-live="polite"></div>
-            </div>
+                <div class="open-section">
+                  <div class="section-head">
+                    <h2 class="section-title">Launch Fixes</h2>
+                  </div>
+                  <div class="sys-fixes-grid">
+                    <div class="sys-fix-col">
+                      <div class="section-head">
+                        <h3 class="section-title">Outbound firewall</h3>
+                        <span id="firewall-state-badge" class="pill pill-info">Checking...</span>
+                      </div>
+                      <p class="section-desc">
+                        Blocks outbound WRC4.exe traffic via Windows Firewall rule
+                        <code class="mono">WRC4-Launcher Outbound Block (WRC4.exe)</code> to prevent startup hangs.
+                      </p>
+                      <div class="inline-actions">
+                        <button type="button" class="btn btn-secondary" id="btn-firewall-enable">
+                          <svg class="icon" aria-hidden="true"><use href="#icon-shield"></use></svg>
+                          <span class="btn-label">Enable block (UAC)</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary" id="btn-firewall-disable">
+                          <span class="btn-label">Remove block (UAC)</span>
+                        </button>
+                      </div>
+                      <p id="firewall-rules-detail" class="caption-text mono" hidden></p>
+                      <div id="firewall-notice" class="notice-slot" role="status" aria-live="polite"></div>
+                    </div>
 
-            <div class="surface" id="save-snapshots-section">
-              <div class="section-head">
-                <h2 class="section-title">Save snapshots</h2>
-                <span id="save-snapshots-count-badge" class="pill pill-info tabular-nums">0 snapshots</span>
-              </div>
-              <dl class="kv-grid">
-                <div class="kv-row">
-                  <dt>Live save folder</dt>
-                  <dd><span id="save-snapshots-live-dir" class="mono path-text">Detecting...</span></dd>
+                    <div class="sys-fix-col" id="asi-bypass-section">
+                      <div class="section-head">
+                        <h3 class="section-title">Stock dialog bypass</h3>
+                        <span id="asi-state-badge" class="pill pill-info">Checking...</span>
+                      </div>
+                      <p id="asi-state-detail" class="section-desc">
+                        Optional embedded <code class="mono">version.dll</code> ASI proxy skips the stock WRC 4 configuration dialog on launch when enabled.
+                      </p>
+                      <div class="flat-row">
+                        <label class="checkbox-row" for="asi-skip-dialog-toggle">
+                          <input type="checkbox" id="asi-skip-dialog-toggle" />
+                          <span>Skip stock WRC 4 setup dialog on launch</span>
+                        </label>
+                      </div>
+                      <div class="inline-actions">
+                        <button type="button" class="btn btn-secondary" id="btn-asi-deploy">
+                          <span class="btn-label">Set up…</span>
+                        </button>
+                        <button type="button" class="btn btn-secondary" id="btn-asi-remove">
+                          <span class="btn-label">Remove version.dll</span>
+                        </button>
+                      </div>
+                      <div id="asi-notice" class="notice-slot" role="status" aria-live="polite"></div>
+                    </div>
+                  </div>
                 </div>
-                <div class="kv-row">
-                  <dt>Snapshot store</dt>
-                  <dd><span id="save-snapshots-store-dir" class="mono path-text">Detecting...</span></dd>
+
+                <div class="open-section">
+                  <div class="split-2">
+                    <div class="split-col" id="system-cpu-section" tabindex="-1">
+                      <div class="section-head">
+                        <h2 class="section-title">CPU scheduling and launch affinity</h2>
+                        <span id="cpu-topology-summary" class="pill pill-info tabular-nums">Probing...</span>
+                      </div>
+                      <p id="cpu-topology-detail" class="section-desc tabular-nums">
+                        Detecting processor topology...
+                      </p>
+                      <fieldset class="radio-group flat-radio-group" id="affinity-fieldset">
+                        <legend class="sr-only">CPU affinity mode</legend>
+                        <label class="radio-option flat-radio-row" for="affinity-default">
+                          <input type="radio" id="affinity-default" name="affinityMode" value="Default" />
+                          <span class="radio-option-text">
+                            <span class="radio-option-title">Windows default (no pinning)</span>
+                            <span class="radio-option-hint">Recommended for uniform CPUs or OS-managed scheduling.</span>
+                          </span>
+                        </label>
+                        <label class="radio-option flat-radio-row" for="affinity-soft">
+                          <input type="radio" id="affinity-soft" name="affinityMode" value="SoftPCores" />
+                          <span class="radio-option-text">
+                            <span class="radio-option-title">Soft P-core preference</span>
+                            <span class="radio-option-hint">Assigns Performance-core CPU Sets on hybrid processors without locking out E-cores.</span>
+                          </span>
+                        </label>
+                        <label class="radio-option flat-radio-row" for="affinity-hard">
+                          <input type="radio" id="affinity-hard" name="affinityMode" value="HardPCoresCap" />
+                          <span class="radio-option-text">
+                            <span class="radio-option-title">Hard P-core cap</span>
+                            <span class="radio-option-hint" id="affinity-hardcap-hint">Pins process affinity mask strictly to P-cores (single processor group, up to 64 logical CPUs).</span>
+                          </span>
+                        </label>
+                      </fieldset>
+                    </div>
+
+                    <div class="split-col" id="post-launch-section">
+                      <div class="section-head">
+                        <h2 class="section-title">Launcher behavior on game start</h2>
+                        <span id="post-launch-badge" class="pill pill-info">Keep open</span>
+                      </div>
+                      <p class="section-desc">
+                        Choose what WRC 4 Launcher does after <code class="mono">WRC4.exe</code> starts successfully.
+                      </p>
+                      <div class="radio-group flat-radio-group" role="radiogroup" aria-label="Post-launch launcher behavior">
+                        <label class="radio-option flat-radio-row" for="post-launch-keep-open">
+                          <input type="radio" id="post-launch-keep-open" name="postLaunchBehavior" value="KeepOpen" checked />
+                          <span class="radio-option-text">
+                            <span class="radio-option-title">Keep open</span>
+                            <span class="radio-option-hint">Stay open in the background while you race.</span>
+                          </span>
+                        </label>
+                        <label class="radio-option flat-radio-row" for="post-launch-minimize">
+                          <input type="radio" id="post-launch-minimize" name="postLaunchBehavior" value="Minimize" />
+                          <span class="radio-option-text">
+                            <span class="radio-option-title">Minimize</span>
+                            <span class="radio-option-hint">Minimize to the taskbar after WRC4.exe starts.</span>
+                          </span>
+                        </label>
+                        <label class="radio-option flat-radio-row" for="post-launch-close">
+                          <input type="radio" id="post-launch-close" name="postLaunchBehavior" value="Close" />
+                          <span class="radio-option-text">
+                            <span class="radio-option-title">Close</span>
+                            <span class="radio-option-hint">Exit the launcher once WRC4.exe has started.</span>
+                          </span>
+                        </label>
+                      </div>
+                      <div id="post-launch-notice" class="notice-slot" role="status" aria-live="polite"></div>
+                    </div>
+                  </div>
                 </div>
-              </dl>
-              <div id="save-snapshots-cloud-warning" class="banner-slot" hidden></div>
-              <div class="snapshot-toolbar">
-                <div class="field snapshot-label-field">
-                  <label class="field-label" for="save-snapshot-label">Snapshot label (optional)</label>
-                  <input type="text" id="save-snapshot-label" class="text-input" maxlength="64" placeholder="e.g. Before Monte Carlo" />
+              </div>
+
+              <section id="save-snapshots-section" class="system-panel open-section-stack" role="tabpanel" aria-labelledby="system-subtab-saves" tabindex="-1" hidden>
+                <div class="open-section">
+                  <div class="section-head">
+                    <div class="section-title-wrap">
+                      <h2 class="section-title">Save snapshots</h2>
+                      <span id="save-snapshots-count-badge" class="pill pill-info tabular-nums">0 snapshots</span>
+                    </div>
+                  </div>
+                  <div id="save-snapshots-cloud-warning" class="banner-slot" hidden></div>
+                  <dl class="kv-grid">
+                    <div class="kv-row">
+                      <dt>Live save folder</dt>
+                      <dd><span id="save-snapshots-live-dir" class="mono path-text">Detecting...</span></dd>
+                    </div>
+                    <div class="kv-row">
+                      <dt>Snapshot store</dt>
+                      <dd><span id="save-snapshots-store-dir" class="mono path-text">Detecting...</span></dd>
+                    </div>
+                  </dl>
+                  <div class="snapshot-toolbar">
+                    <div class="field snapshot-label-field">
+                      <label class="field-label" for="save-snapshot-label">Snapshot label (optional)</label>
+                      <input type="text" id="save-snapshot-label" class="text-input" maxlength="64" placeholder="e.g. Before Monte Carlo" />
+                    </div>
+                    <button type="button" class="btn btn-primary" id="btn-create-save-snapshot">
+                      <svg class="icon" aria-hidden="true"><use href="#icon-save"></use></svg>
+                      <span class="btn-label">Create snapshot</span>
+                    </button>
+                  </div>
+                  <div id="save-snapshots-notice" class="notice-slot" role="status" aria-live="polite"></div>
                 </div>
-                <button type="button" class="btn btn-secondary" id="btn-create-save-snapshot">
-                  <svg class="icon" aria-hidden="true"><use href="#icon-save"></use></svg>
-                  <span class="btn-label">Create snapshot</span>
-                </button>
-              </div>
-              <div class="table-wrap snapshot-table-wrap">
-                <table class="data-table snapshot-table">
-                  <caption class="sr-only">Save snapshots</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Snapshot</th>
-                      <th scope="col">Created (local)</th>
-                      <th scope="col">Size</th>
-                      <th scope="col">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody id="save-snapshots-tbody"></tbody>
-                </table>
-                <p id="save-snapshots-empty-state" class="empty-state" hidden></p>
-              </div>
-              <div id="save-snapshots-notice" class="notice-slot" role="status" aria-live="polite"></div>
+
+                <div class="open-section">
+                  <div class="table-open">
+                    <div class="table-wrap">
+                      <table class="data-table snapshot-table">
+                        <caption class="sr-only">Save snapshots</caption>
+                        <thead>
+                          <tr>
+                            <th scope="col">Snapshot</th>
+                            <th scope="col">Created (local)</th>
+                            <th scope="col">Size</th>
+                            <th scope="col">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody id="save-snapshots-tbody"></tbody>
+                      </table>
+                      <p id="save-snapshots-empty-state" class="empty-state" hidden></p>
+                    </div>
+                  </div>
+                </div>
+              </section>
             </div>
           </div>
         </section>
+        </div>
       </main>
     </div>
 

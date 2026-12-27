@@ -1,14 +1,22 @@
 import { describe, expect, it } from "vitest";
 import indexHtml from "../../index.html?raw";
+import { bindEvents, renderAll } from "../app/bootstrap.ts";
 import { DEFAULT_DXVK_SETTINGS } from "../core/constants.ts";
+import { formatAffinityMode } from "../core/format.ts";
 import { cacheDom, getDom } from "../dom/cache.ts";
-import { openConfirmDialog, setSelectValueWithFallback } from "../dom/helpers.ts";
+import {
+  isElementFocusable,
+  openAncestorDetails,
+  openConfirmDialog,
+  setSelectValueWithFallback,
+} from "../dom/helpers.ts";
 import { handleDiscardConfig, renderConfigView } from "../features/config.ts";
+import { renderGraphicsView } from "../features/graphics.ts";
 import { renderStagingView } from "../features/mods.ts";
 import { renderPlayView } from "../features/play.ts";
 import { renderSystemView } from "../features/system.ts";
-import { state } from "../state/store.ts";
-import { renderLaunchDock, switchView } from "../views/shell.ts";
+import { state, subscribe } from "../state/store.ts";
+import { navigateToVideoSection, renderLaunchDock, switchView } from "../views/shell.ts";
 
 function mountIndexHtml(): void {
   const parsed = new DOMParser().parseFromString(indexHtml, "text/html");
@@ -65,6 +73,71 @@ describe("cacheDom and switchView", () => {
     expect(dom.viewTitle.textContent).toBe("Mods");
     expect(dom.btnHeaderOpenConfig.hidden).toBe(true);
     expect(dom.btnHeaderOpenDxvkLog.hidden).toBe(true);
+  });
+
+  it("toggles #btn-topbar-launch-wrc4 visibility strictly outside the Play view", () => {
+    mountIndexHtml();
+    const dom = getDom();
+
+    expect(dom.btnTopbarLaunchWrc4.hasAttribute("data-header-view")).toBe(false);
+
+    switchView("play");
+    expect(dom.btnTopbarLaunchWrc4.hidden).toBe(true);
+
+    for (const view of ["video", "mods", "tweaks", "system"] as const) {
+      switchView(view);
+      expect(dom.btnTopbarLaunchWrc4.hidden, view).toBe(false);
+    }
+
+    switchView("play");
+    expect(dom.btnTopbarLaunchWrc4.hidden).toBe(true);
+  });
+
+  it("keeps #launch-feedback-slot outside hidden ancestors across all 5 views", () => {
+    mountIndexHtml();
+    const dom = getDom();
+
+    for (const view of ["play", "video", "mods", "tweaks", "system"] as const) {
+      switchView(view);
+      expect(dom.launchFeedbackSlot.hidden, view).toBe(false);
+      expect(dom.launchFeedbackSlot.closest("[hidden]"), view).toBeNull();
+    }
+  });
+});
+
+describe("openAncestorDetails and isElementFocusable", () => {
+  it("opens nested closed <details> elements before focus checks while keeping direct <summary> focusable", () => {
+    document.body.replaceChildren();
+    const outer = document.createElement("details");
+    const outerSummary = document.createElement("summary");
+    outerSummary.textContent = "Outer";
+    const inner = document.createElement("details");
+    const innerSummary = document.createElement("summary");
+    innerSummary.textContent = "Inner";
+    const targetBtn = document.createElement("button");
+    targetBtn.type = "button";
+    targetBtn.textContent = "Target";
+
+    inner.append(innerSummary, targetBtn);
+    outer.append(outerSummary, inner);
+    document.body.appendChild(outer);
+
+    expect(isElementFocusable(outerSummary)).toBe(true);
+    expect(isElementFocusable(innerSummary)).toBe(false);
+    expect(isElementFocusable(targetBtn)).toBe(false);
+
+    outer.open = true;
+    expect(isElementFocusable(innerSummary)).toBe(true);
+    expect(isElementFocusable(targetBtn)).toBe(false);
+
+    outer.open = false;
+    inner.open = false;
+    openAncestorDetails(targetBtn);
+    expect(outer.open).toBe(true);
+    expect(inner.open).toBe(true);
+    expect(isElementFocusable(targetBtn)).toBe(true);
+    targetBtn.focus();
+    expect(document.activeElement).toBe(targetBtn);
   });
 });
 
@@ -417,5 +490,347 @@ describe("renderConfigView and handleDiscardConfig busy guards", () => {
     state.busy.configSave = true;
     handleDiscardConfig();
     expect(state.configDraft.width).toBe(2560);
+  });
+});
+
+describe("Play CPU Affinity row and System deep-link targets", () => {
+  it("formats affinity modes and renders all 5 Play CPU Affinity states including live radio updates", () => {
+    expect(formatAffinityMode("SoftPCores")).toBe("Soft P-core");
+    expect(formatAffinityMode("HardPCoresCap")).toBe("Hard P-core cap");
+    expect(formatAffinityMode("Default")).toBe("Windows default");
+
+    mountIndexHtml();
+    const dom = getDom();
+
+    state.errors.env = { code: "ENV_FAIL", message: "boom", detail: null, recoverable: true };
+    state.cpu = null;
+    state.cpuError = null;
+    renderPlayView();
+    expect(dom.playCpuAffinityText.textContent).toBe("Unavailable");
+
+    state.errors.env = null;
+    state.cpuError = { code: "CPU_FAIL", message: "probe failed", detail: null, recoverable: true };
+    renderPlayView();
+    expect(dom.playCpuAffinityText.textContent).toBe("Probe failed");
+
+    state.cpuError = null;
+    state.cpu = null;
+    renderPlayView();
+    expect(dom.playCpuAffinityText.textContent).toBe("Probing...");
+
+    state.cpu = {
+      isHybrid: false,
+      logicalCount: 16,
+      pCoreCount: 8,
+      eCoreCount: 0,
+      defaultMode: "None",
+      hardCapSupported: false,
+    };
+    state.affinityMode = "SoftPCores";
+    renderPlayView();
+    expect(dom.playCpuAffinityText.textContent).toBe("Windows default");
+    expect(dom.playCpuAffinityMeta.textContent).toBe("Uniform CPU topology");
+
+    state.cpu = {
+      isHybrid: true,
+      logicalCount: 24,
+      pCoreCount: 8,
+      eCoreCount: 8,
+      defaultMode: "SoftCpuSets",
+      hardCapSupported: true,
+    };
+    state.affinityMode = "SoftPCores";
+    renderPlayView();
+    expect(dom.playCpuAffinityText.textContent).toBe("Soft P-core");
+    expect(dom.playCpuAffinityMeta.textContent).toBe("8 P / 8 E cores");
+
+    const unsubscribe = subscribe(renderAll);
+    try {
+      bindEvents();
+      const hardRadio = dom.affinityRadios.find((r) => r.value === "HardPCoresCap");
+      const defaultRadio = dom.affinityRadios.find((r) => r.value === "Default");
+      expect(hardRadio).toBeDefined();
+      expect(defaultRadio).toBeDefined();
+      state.busy.configSave = false;
+
+      if (hardRadio) {
+        hardRadio.checked = true;
+        hardRadio.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      expect(state.affinityMode).toBe("HardPCoresCap");
+      expect(dom.playCpuAffinityText.textContent).toBe("Hard P-core cap");
+
+      if (defaultRadio) {
+        defaultRadio.checked = true;
+        defaultRadio.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      expect(state.affinityMode).toBe("Default");
+      expect(dom.playCpuAffinityText.textContent).toBe("Windows default");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("deep-links #btn-play-open-system and #btn-play-open-affinity to tabindex=-1 System sections", () => {
+    mountIndexHtml();
+    const dom = getDom();
+    bindEvents();
+
+    const saveSection = document.getElementById("save-snapshots-section");
+    const cpuSection = document.getElementById("system-cpu-section");
+    expect(saveSection?.getAttribute("tabindex")).toBe("-1");
+    expect(cpuSection?.getAttribute("tabindex")).toBe("-1");
+
+    switchView("play");
+    dom.btnPlayOpenSystem.click();
+    expect(state.activeView).toBe("system");
+    expect(document.activeElement).toBe(saveSection);
+
+    switchView("play");
+    dom.btnPlayOpenAffinity.click();
+    expect(state.activeView).toBe("system");
+    expect(document.activeElement).toBe(cpuSection);
+  });
+});
+
+describe("Video & Audio sub-tabs, open-details, disambiguation, and sole primary CTA", () => {
+  it("switches Video & Audio sub-tabs via click and ArrowLeft/ArrowRight/Home/End keys", () => {
+    mountIndexHtml();
+    const dom = getDom();
+    bindEvents();
+    switchView("video");
+
+    expect(dom.videoSubtabRenderer.getAttribute("role")).toBe("tab");
+    expect(dom.videoSubtabRenderer.getAttribute("aria-selected")).toBe("true");
+    expect(dom.videoSubtabRenderer.getAttribute("aria-controls")).toBe("video-renderer-section");
+    expect(dom.videoSubtabRenderer.tabIndex).toBe(0);
+    expect(dom.videoRendererSection.hidden).toBe(false);
+
+    expect(dom.videoSubtabConfig.getAttribute("role")).toBe("tab");
+    expect(dom.videoSubtabConfig.getAttribute("aria-selected")).toBe("false");
+    expect(dom.videoSubtabConfig.getAttribute("aria-controls")).toBe("video-config-section");
+    expect(dom.videoSubtabConfig.tabIndex).toBe(-1);
+    expect(dom.videoConfigSection.hidden).toBe(true);
+
+    dom.videoSubtabConfig.click();
+    expect(dom.videoSubtabConfig.getAttribute("aria-selected")).toBe("true");
+    expect(dom.videoSubtabConfig.tabIndex).toBe(0);
+    expect(dom.videoSubtabRenderer.getAttribute("aria-selected")).toBe("false");
+    expect(dom.videoSubtabRenderer.tabIndex).toBe(-1);
+    expect(dom.videoConfigSection.hidden).toBe(false);
+    expect(dom.videoRendererSection.hidden).toBe(true);
+
+    dom.videoSubtabConfig.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true })
+    );
+    expect(dom.videoSubtabRenderer.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dom.videoSubtabRenderer);
+    expect(dom.videoRendererSection.hidden).toBe(false);
+    expect(dom.videoConfigSection.hidden).toBe(true);
+
+    dom.videoSubtabRenderer.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })
+    );
+    expect(dom.videoSubtabConfig.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dom.videoSubtabConfig);
+
+    dom.videoSubtabConfig.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })
+    );
+    expect(dom.videoSubtabRenderer.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dom.videoSubtabRenderer);
+
+    dom.videoSubtabRenderer.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true })
+    );
+    expect(dom.videoSubtabConfig.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dom.videoSubtabConfig);
+  });
+
+  it("activates matching sub-tab and auto-opens dgVoodoo2 <details> in navigateToVideoSection", () => {
+    mountIndexHtml();
+    const dom = getDom();
+
+    const dgDetails = dom.btnPickDgVoodooDll.closest("details");
+    expect(dgDetails).not.toBeNull();
+    expect(dgDetails?.classList.contains("open-details")).toBe(true);
+    expect(dgDetails?.open).toBe(false);
+
+    // Summary badges/actions remain visible outside closed <details>
+    expect(dom.gfxVulkanBadge.closest("details")).toBeNull();
+    expect(dom.gfxActiveWrapper.closest("details")).toBeNull();
+    expect(dom.btnRemoveWrapper.closest("details")).toBeNull();
+
+    navigateToVideoSection("video-config-section");
+    expect(state.activeView).toBe("video");
+    expect(dom.videoSubtabConfig.getAttribute("aria-selected")).toBe("true");
+    expect(dom.videoConfigSection.hidden).toBe(false);
+    expect(dom.videoRendererSection.hidden).toBe(true);
+    expect(document.activeElement).toBe(dom.videoConfigSection);
+
+    navigateToVideoSection("video-renderer-section", { focusEl: dom.btnPickDgVoodooDll });
+    expect(dom.videoSubtabRenderer.getAttribute("aria-selected")).toBe("true");
+    expect(dom.videoRendererSection.hidden).toBe(false);
+    expect(dom.videoConfigSection.hidden).toBe(true);
+    expect(dgDetails?.open).toBe(true);
+    expect(document.activeElement).toBe(dom.btnPickDgVoodooDll);
+
+    // switchView with sectionId also activates matching sub-tab
+    switchView("video", { focusView: true, sectionId: "video-config-section" });
+    expect(dom.videoSubtabConfig.getAttribute("aria-selected")).toBe("true");
+    expect(dom.videoConfigSection.hidden).toBe(false);
+    expect(document.activeElement).toBe(dom.videoConfigSection);
+  });
+
+  it("updates Config.ini disambiguation copy and docks Save Config.ini with form association", () => {
+    mountIndexHtml();
+    const dom = getDom();
+
+    const msaaZero = dom.cfgMultisample.querySelector<HTMLOptionElement>('option[value="0"]');
+    expect(msaaZero?.textContent).toBe("Off (0 — Recommended for DXVK)");
+    expect(dom.cfgVSync.getAttribute("aria-describedby")).toBe("cfg-vsync-hint");
+    expect(dom.dxvkPresentInterval.getAttribute("aria-describedby")).toBe(
+      "dxvk-present-interval-hint"
+    );
+    expect(dom.btnSaveConfig.getAttribute("form")).toBe("config-form");
+    expect(dom.btnSaveConfig.closest("footer.docked-footer")).not.toBeNull();
+    expect(dom.btnResetConfig.closest("footer.docked-footer")).not.toBeNull();
+  });
+
+  it("swaps sole white primary CTA between #btn-install-dxvk and #btn-save-dxvk-conf", () => {
+    mountIndexHtml();
+    const dom = getDom();
+    state.env = {
+      gameDir: "C:\\Games\\WRC4",
+      gameDirSource: "Manual",
+      configPath: "C:\\Config.ini",
+      configExists: true,
+      configIsReadOnly: false,
+      steamRunning: true,
+      steamCloudActive: false,
+      steamCloudWarning: null,
+      postLaunchBehavior: "KeepOpen",
+    };
+
+    const baseGraphics = {
+      vulkanStatus: "Available" as const,
+      vulkanApiVersion: "1.3.280",
+      gpuName: "Test GPU",
+      recommendedDxvk: "V2_7_1" as const,
+      steamOverlayWarning: false,
+      dxvkConfig: structuredClone(DEFAULT_DXVK_SETTINGS),
+      gpus: [],
+      selectedGpu: null,
+      dxvkHud: "Off" as const,
+    };
+
+    state.graphics = { ...baseGraphics, activeWrapper: "None" };
+    renderGraphicsView();
+    expect(dom.btnInstallDxvk.classList.contains("btn-primary")).toBe(true);
+    expect(dom.btnInstallDxvk.classList.contains("btn-secondary")).toBe(false);
+    expect(dom.btnSaveDxvkConf.classList.contains("btn-secondary")).toBe(true);
+    expect(dom.btnSaveDxvkConf.classList.contains("btn-primary")).toBe(false);
+
+    state.graphics = { ...baseGraphics, activeWrapper: { Dxvk: { version: "V2_7_1" } } };
+    renderGraphicsView();
+    expect(dom.btnInstallDxvk.classList.contains("btn-secondary")).toBe(true);
+    expect(dom.btnInstallDxvk.classList.contains("btn-primary")).toBe(false);
+    expect(dom.btnSaveDxvkConf.classList.contains("btn-primary")).toBe(true);
+    expect(dom.btnSaveDxvkConf.classList.contains("btn-secondary")).toBe(false);
+  });
+});
+
+describe("System sub-tabs, Mods/Tweaks Open Canvas structure, and docked Tweaks footer", () => {
+  it("switches System sub-tabs via click and ArrowLeft/ArrowRight/Home/End keys", () => {
+    mountIndexHtml();
+    const dom = getDom();
+    bindEvents();
+    switchView("system");
+
+    expect(dom.systemSubtabEnv.getAttribute("role")).toBe("tab");
+    expect(dom.systemSubtabEnv.getAttribute("aria-selected")).toBe("true");
+    expect(dom.systemSubtabEnv.getAttribute("aria-controls")).toBe("system-env-panel");
+    expect(dom.systemSubtabEnv.tabIndex).toBe(0);
+    expect(dom.systemEnvPanel.hidden).toBe(false);
+
+    expect(dom.systemSubtabSaves.getAttribute("role")).toBe("tab");
+    expect(dom.systemSubtabSaves.getAttribute("aria-selected")).toBe("false");
+    expect(dom.systemSubtabSaves.getAttribute("aria-controls")).toBe("save-snapshots-section");
+    expect(dom.systemSubtabSaves.tabIndex).toBe(-1);
+    expect(dom.saveSnapshotsSection.hidden).toBe(true);
+
+    dom.systemSubtabSaves.click();
+    expect(dom.systemSubtabSaves.getAttribute("aria-selected")).toBe("true");
+    expect(dom.systemSubtabSaves.tabIndex).toBe(0);
+    expect(dom.systemSubtabEnv.getAttribute("aria-selected")).toBe("false");
+    expect(dom.systemSubtabEnv.tabIndex).toBe(-1);
+    expect(dom.saveSnapshotsSection.hidden).toBe(false);
+    expect(dom.systemEnvPanel.hidden).toBe(true);
+
+    dom.systemSubtabSaves.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true })
+    );
+    expect(dom.systemSubtabEnv.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dom.systemSubtabEnv);
+    expect(dom.systemEnvPanel.hidden).toBe(false);
+    expect(dom.saveSnapshotsSection.hidden).toBe(true);
+
+    dom.systemSubtabEnv.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true })
+    );
+    expect(dom.systemSubtabSaves.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dom.systemSubtabSaves);
+
+    dom.systemSubtabSaves.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true })
+    );
+    expect(dom.systemSubtabEnv.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dom.systemSubtabEnv);
+
+    dom.systemSubtabEnv.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "End", bubbles: true, cancelable: true })
+    );
+    expect(dom.systemSubtabSaves.getAttribute("aria-selected")).toBe("true");
+    expect(document.activeElement).toBe(dom.systemSubtabSaves);
+  });
+
+  it("activates matching System sub-tab on switchView with sectionId before focusing", () => {
+    mountIndexHtml();
+    const dom = getDom();
+
+    switchView("system", { focusView: true, sectionId: "save-snapshots-section" });
+    expect(state.activeView).toBe("system");
+    expect(dom.systemSubtabSaves.getAttribute("aria-selected")).toBe("true");
+    expect(dom.saveSnapshotsSection.hidden).toBe(false);
+    expect(dom.systemEnvPanel.hidden).toBe(true);
+    expect(document.activeElement).toBe(dom.saveSnapshotsSection);
+
+    switchView("system", { focusView: true, sectionId: "system-cpu-section" });
+    expect(state.activeView).toBe("system");
+    expect(dom.systemSubtabEnv.getAttribute("aria-selected")).toBe("true");
+    expect(dom.systemEnvPanel.hidden).toBe(false);
+    expect(dom.saveSnapshotsSection.hidden).toBe(true);
+    expect(document.activeElement?.id).toBe("system-cpu-section");
+  });
+
+  it("docks Tweaks action buttons in footer.docked-footer with form association and keeps Soft P-core label unpinned", () => {
+    mountIndexHtml();
+    const dom = getDom();
+
+    expect(dom.btnApplyTweaks.getAttribute("form")).toBe("tweaks-form");
+    expect(dom.btnApplyTweaks.closest("footer.docked-footer")).not.toBeNull();
+    expect(dom.btnDiscardTweaks.closest("footer.docked-footer")).not.toBeNull();
+    expect(dom.btnResetTweaks.closest("footer.docked-footer")).not.toBeNull();
+
+    const softRadioLabel = document.querySelector('label[for="affinity-soft"]');
+    expect(softRadioLabel?.textContent).not.toContain("(Recommended)");
+
+    const stagingPathsDetails = dom.stagingDirText.closest("details");
+    expect(stagingPathsDetails?.classList.contains("open-details")).toBe(true);
+    expect(stagingPathsDetails?.open).toBe(false);
+    expect(dom.stagingNoticeSlot.closest("details")).toBeNull();
+
+    const tweaksDetails = document.getElementById("tweaks-details");
+    expect(tweaksDetails?.classList.contains("open-details")).toBe(true);
   });
 });

@@ -157,13 +157,49 @@ function isControlDisabled(node: Element): boolean {
   return "disabled" in node && Boolean(node.disabled);
 }
 
+export function openAncestorDetails(node: Element | null | undefined): void {
+  let cursor: Element | null = node ?? null;
+  while (cursor) {
+    const details = cursor.closest("details");
+    if (!(details instanceof HTMLDetailsElement)) {
+      break;
+    }
+    details.open = true;
+    cursor = details.parentElement;
+  }
+}
+
+function isInsideClosedDetails(node: HTMLElement): boolean {
+  let current: HTMLElement | null = node;
+  while (current) {
+    const parent: Element | null = current.parentElement;
+    if (!parent) {
+      return false;
+    }
+    const details: HTMLDetailsElement | null = parent.closest("details");
+    if (!(details instanceof HTMLDetailsElement)) {
+      return false;
+    }
+    if (!details.open) {
+      const isDirectSummary =
+        current.tagName === "SUMMARY" && current.parentElement === details;
+      if (!isDirectSummary) {
+        return true;
+      }
+    }
+    current = details;
+  }
+  return false;
+}
+
 export function isElementFocusable(node: Element | null | undefined): node is HTMLElement {
   return Boolean(
     node instanceof HTMLElement &&
       node.isConnected &&
       !isControlDisabled(node) &&
       !node.hidden &&
-      !node.closest("[hidden]")
+      !node.closest("[hidden]") &&
+      !isInsideClosedDetails(node)
   );
 }
 

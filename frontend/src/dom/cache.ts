@@ -20,6 +20,7 @@ export interface DomRefs {
   railSteamDot: HTMLElement;
   railSteamStatus: HTMLElement;
   railWrapperStatus: HTMLElement;
+  btnTopbarLaunchWrc4: HTMLButtonElement;
   btnLaunchWrc4: HTMLButtonElement;
   launchFeedbackSlot: HTMLElement;
 
@@ -37,13 +38,6 @@ export interface DomRefs {
   playRendererSummaryText: HTMLElement;
   btnPlayOpenGraphics: HTMLButtonElement;
 
-  playConfigDirtyPill: HTMLElement;
-  btnPlaySaveConfig: HTMLButtonElement;
-  playDisplayNotice: HTMLElement;
-  playResolution: HTMLSelectElement;
-  playRefreshRate: HTMLSelectElement;
-  playDisplayMode: HTMLSelectElement;
-  playLockConfig: HTMLInputElement;
   playConfigStatusText: HTMLElement;
   btnPlayOpenDisplay: HTMLButtonElement;
 
@@ -66,6 +60,13 @@ export interface DomRefs {
   btnPlayBackupNow: HTMLButtonElement;
   btnPlayOpenSystem: HTMLButtonElement;
   playSavesNotice: HTMLElement;
+  playCpuAffinityText: HTMLElement;
+  playCpuAffinityMeta: HTMLElement;
+  btnPlayOpenAffinity: HTMLButtonElement;
+
+  videoSubtabRenderer: HTMLButtonElement;
+  videoSubtabConfig: HTMLButtonElement;
+  videoSubtabButtons: HTMLButtonElement[];
 
   videoConfigSection: HTMLElement;
   configNoticeSlot: HTMLElement;
@@ -174,6 +175,12 @@ export interface DomRefs {
   btnDiscardTweaks: HTMLButtonElement;
   btnResetTweaks: HTMLButtonElement;
 
+  systemSubtabEnv: HTMLButtonElement;
+  systemSubtabSaves: HTMLButtonElement;
+  systemSubtabButtons: HTMLButtonElement[];
+  systemEnvPanel: HTMLElement;
+  saveSnapshotsSection: HTMLElement;
+
   btnBrowseGameDir: HTMLButtonElement;
   envGameDir: HTMLElement;
   envGameDirSource: HTMLElement;
@@ -248,6 +255,10 @@ export function cacheDom(): DomRefs {
   const playSegDxvk = mustGet("play-seg-dxvk", HTMLButtonElement);
   const playSegNative = mustGet("play-seg-native", HTMLButtonElement);
   const playSegDgVoodoo = mustGet("play-seg-dgvoodoo", HTMLButtonElement);
+  const videoSubtabRenderer = mustGet("video-subtab-renderer", HTMLButtonElement);
+  const videoSubtabConfig = mustGet("video-subtab-config", HTMLButtonElement);
+  const systemSubtabEnv = mustGet("system-subtab-env", HTMLButtonElement);
+  const systemSubtabSaves = mustGet("system-subtab-saves", HTMLButtonElement);
 
   cachedDom = {
     viewTitle: mustGet("view-title", HTMLHeadingElement),
@@ -271,6 +282,7 @@ export function cacheDom(): DomRefs {
     railSteamDot: mustGetElement("rail-steam-dot"),
     railSteamStatus: mustGetElement("rail-steam-status"),
     railWrapperStatus: mustGetElement("rail-wrapper-status"),
+    btnTopbarLaunchWrc4: mustGet("btn-topbar-launch-wrc4", HTMLButtonElement),
     btnLaunchWrc4: mustGet("btn-launch-wrc4", HTMLButtonElement),
     launchFeedbackSlot: mustGetElement("launch-feedback-slot"),
 
@@ -288,13 +300,6 @@ export function cacheDom(): DomRefs {
     playRendererSummaryText: mustGetElement("play-renderer-summary-text"),
     btnPlayOpenGraphics: mustGet("btn-play-open-graphics", HTMLButtonElement),
 
-    playConfigDirtyPill: mustGetElement("play-config-dirty-pill"),
-    btnPlaySaveConfig: mustGet("btn-play-save-config", HTMLButtonElement),
-    playDisplayNotice: mustGetElement("play-display-notice"),
-    playResolution: mustGet("play-resolution", HTMLSelectElement),
-    playRefreshRate: mustGet("play-refresh-rate", HTMLSelectElement),
-    playDisplayMode: mustGet("play-display-mode", HTMLSelectElement),
-    playLockConfig: mustGet("play-lock-config", HTMLInputElement),
     playConfigStatusText: mustGetElement("play-config-status-text"),
     btnPlayOpenDisplay: mustGet("btn-play-open-display", HTMLButtonElement),
 
@@ -317,6 +322,13 @@ export function cacheDom(): DomRefs {
     btnPlayBackupNow: mustGet("btn-play-backup-now", HTMLButtonElement),
     btnPlayOpenSystem: mustGet("btn-play-open-system", HTMLButtonElement),
     playSavesNotice: mustGetElement("play-saves-notice"),
+    playCpuAffinityText: mustGetElement("play-cpu-affinity-text"),
+    playCpuAffinityMeta: mustGetElement("play-cpu-affinity-meta"),
+    btnPlayOpenAffinity: mustGet("btn-play-open-affinity", HTMLButtonElement),
+
+    videoSubtabRenderer,
+    videoSubtabConfig,
+    videoSubtabButtons: [videoSubtabRenderer, videoSubtabConfig],
 
     videoConfigSection: mustGetElement("video-config-section"),
     configNoticeSlot: mustGetElement("config-notice-slot"),
@@ -424,6 +436,12 @@ export function cacheDom(): DomRefs {
     btnApplyTweaks: mustGet("btn-apply-tweaks", HTMLButtonElement),
     btnDiscardTweaks: mustGet("btn-discard-tweaks", HTMLButtonElement),
     btnResetTweaks: mustGet("btn-reset-tweaks", HTMLButtonElement),
+
+    systemSubtabEnv,
+    systemSubtabSaves,
+    systemSubtabButtons: [systemSubtabEnv, systemSubtabSaves],
+    systemEnvPanel: mustGetElement("system-env-panel"),
+    saveSnapshotsSection: mustGetElement("save-snapshots-section"),
 
     btnBrowseGameDir: mustGet("btn-browse-game-dir", HTMLButtonElement),
     envGameDir: mustGetElement("env-game-dir"),

@@ -255,12 +255,16 @@ export function renderGraphicsView(): void {
   renderDxvkFpsAdvisory();
 
   dom.btnInstallDxvk.disabled = busyAnyGfx || !rState.canInstallDxvk;
+  dom.btnInstallDxvk.classList.toggle("btn-primary", !rState.dxvkInstalled);
+  dom.btnInstallDxvk.classList.toggle("btn-secondary", rState.dxvkInstalled);
   setButtonText(
     dom.btnInstallDxvk,
     state.busy.dxvkInstall ? "Downloading and verifying SHA-256..." : rState.dxvkButtonLabel
   );
 
   dom.btnSaveDxvkConf.disabled = dxvkConfDisabled;
+  dom.btnSaveDxvkConf.classList.toggle("btn-primary", rState.dxvkInstalled);
+  dom.btnSaveDxvkConf.classList.toggle("btn-secondary", !rState.dxvkInstalled);
   setButtonText(dom.btnSaveDxvkConf, state.busy.dxvkConfSave ? "Saving..." : "Save dxvk.conf");
 
   dom.btnPickDgVoodooDll.disabled = busyAnyGfx;

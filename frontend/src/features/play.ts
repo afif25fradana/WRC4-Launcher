@@ -1,11 +1,10 @@
 import {
   getRendererUiState,
   hasAnyBusyOperation,
-  isConfigDirty,
   isDxvkFpsDirty,
   isEnvFailed,
 } from "../core/domain.ts";
-import { countActiveGameTweaks } from "../core/format.ts";
+import { countActiveGameTweaks, formatAffinityMode } from "../core/format.ts";
 import { getDom } from "../dom/cache.ts";
 import {
   el,
@@ -227,45 +226,6 @@ export function renderPlayView(): void {
       (state.graphics.gpuName || "GPU detected") + " · " + rState.vulkanLabel;
   }
 
-  const d = state.configDraft;
-  const resValue = d.width + "x" + d.height;
-  setSelectValueWithFallback(
-    dom.playResolution,
-    resValue,
-    () => d.width + " × " + d.height + " (Custom)"
-  );
-  setSelectValueWithFallback(dom.playRefreshRate, d.refreshRate, (v) => v + " Hz (Custom)");
-  dom.playDisplayMode.value = d.windowed ? "windowed" : "fullscreen";
-  dom.playLockConfig.checked = Boolean(state.configReadOnlyDraft);
-
-  dom.playResolution.disabled = anyBusy || envFailed;
-  dom.playRefreshRate.disabled = anyBusy || envFailed;
-  dom.playDisplayMode.disabled = anyBusy || envFailed;
-  dom.playLockConfig.disabled = anyBusy || envFailed;
-
-  const cfgDirty = !envFailed && isConfigDirty(state);
-  dom.playConfigDirtyPill.hidden = !cfgDirty;
-  dom.btnPlaySaveConfig.hidden = !cfgDirty;
-  dom.btnPlaySaveConfig.disabled = anyBusy || !cfgDirty;
-  setButtonText(dom.btnPlaySaveConfig, state.busy.configSave ? "Saving..." : "Save");
-
-  const asiBypassActive = Boolean(
-    state.asi && state.asi.state === "InstalledManaged" && state.asi.skipStockDialog
-  );
-  if (state.configReadOnlyDraft || (env && env.configIsReadOnly)) {
-    dom.playDisplayNotice.hidden = false;
-    dom.playDisplayNotice.textContent = asiBypassActive
-      ? "Config.ini is locked Read-Only; Stock Dialog Bypass prevents CANNOTSAVECONFIG."
-      : "Config.ini is locked Read-Only. Enable Skip Stock Dialog to avoid CANNOTSAVECONFIG on launch.";
-  } else if (env && env.steamCloudActive) {
-    dom.playDisplayNotice.hidden = false;
-    dom.playDisplayNotice.textContent =
-      "Steam Cloud is active and may overwrite local Config.ini changes on launch or exit.";
-  } else {
-    dom.playDisplayNotice.hidden = true;
-    dom.playDisplayNotice.textContent = "";
-  }
-
   if (envFailed) {
     dom.playConfigStatusText.textContent = "Config.ini unavailable";
   } else if (env && !env.configExists && !state.config) {
@@ -273,8 +233,17 @@ export function renderPlayView(): void {
   } else if (state.errors.config) {
     dom.playConfigStatusText.textContent = "Config.ini read error (" + state.errors.config.code + ")";
   } else {
+    const d = state.configDraft;
     dom.playConfigStatusText.textContent =
-      "Config.ini · " + (state.configReadOnlyDraft ? "Read-Only" : "Writable");
+      d.width +
+      "×" +
+      d.height +
+      " / " +
+      d.refreshRate +
+      " Hz / " +
+      (d.windowed ? "Windowed" : "Fullscreen") +
+      " / " +
+      (state.configReadOnlyDraft ? "Read-Only" : "Writable");
   }
 
   if (envFailed) {
@@ -412,4 +381,22 @@ export function renderPlayView(): void {
     anyBusy || envFailed || !snapStatus || snapStatus.liveFileCount === 0;
   setButtonText(dom.btnPlayBackupNow, state.busy.saveSnapshot ? "Working..." : "Backup now");
   renderNoticeSlot(dom.playSavesNotice, state.notices.saveSnapshots);
+
+  if (state.cpuError) {
+    dom.playCpuAffinityText.textContent = "Probe failed";
+    dom.playCpuAffinityMeta.textContent = "Could not detect processor topology.";
+  } else if (envFailed) {
+    dom.playCpuAffinityText.textContent = "Unavailable";
+    dom.playCpuAffinityMeta.textContent = "Environment detection failed.";
+  } else if (!state.cpu) {
+    dom.playCpuAffinityText.textContent = "Probing...";
+    dom.playCpuAffinityMeta.textContent = "Detecting processor topology...";
+  } else if (!state.cpu.isHybrid) {
+    dom.playCpuAffinityText.textContent = "Windows default";
+    dom.playCpuAffinityMeta.textContent = "Uniform CPU topology";
+  } else {
+    dom.playCpuAffinityText.textContent = formatAffinityMode(state.affinityMode);
+    dom.playCpuAffinityMeta.textContent =
+      state.cpu.pCoreCount + " P / " + state.cpu.eCoreCount + " E cores";
+  }
 }

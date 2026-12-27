@@ -5,6 +5,7 @@ import { getDom } from "../dom/cache.ts";
 import {
   el,
   isElementFocusable,
+  openAncestorDetails,
   prefersReducedMotion,
   renderNoticeSlot,
   setButtonText,
@@ -34,6 +35,69 @@ export function isViewId(value: string | undefined): value is ViewId {
     value === "tweaks" ||
     value === "system"
   );
+}
+
+export type VideoSubTabId = "renderer" | "config";
+
+export function setVideoSubTab(tab: VideoSubTabId): void {
+  const dom = getDom();
+  const isConfig = tab === "config";
+
+  dom.videoSubtabRenderer.setAttribute("aria-selected", isConfig ? "false" : "true");
+  dom.videoSubtabRenderer.tabIndex = isConfig ? -1 : 0;
+
+  dom.videoSubtabConfig.setAttribute("aria-selected", isConfig ? "true" : "false");
+  dom.videoSubtabConfig.tabIndex = isConfig ? 0 : -1;
+
+  dom.videoRendererSection.hidden = isConfig;
+  dom.videoConfigSection.hidden = !isConfig;
+}
+
+function resolveVideoSubTab(sectionId?: string, focusEl?: HTMLElement | null): VideoSubTabId {
+  const dom = getDom();
+  if (sectionId === "video-config-section") {
+    return "config";
+  }
+  if (focusEl && dom.videoConfigSection.contains(focusEl)) {
+    return "config";
+  }
+  if (sectionId) {
+    const sectionEl = document.getElementById(sectionId);
+    if (sectionEl && dom.videoConfigSection.contains(sectionEl)) {
+      return "config";
+    }
+  }
+  return "renderer";
+}
+
+export type SystemSubTabId = "env" | "saves";
+
+export function setSystemSubTab(tab: SystemSubTabId): void {
+  const dom = getDom();
+  const isSaves = tab === "saves";
+
+  dom.systemSubtabEnv.setAttribute("aria-selected", isSaves ? "false" : "true");
+  dom.systemSubtabEnv.tabIndex = isSaves ? -1 : 0;
+
+  dom.systemSubtabSaves.setAttribute("aria-selected", isSaves ? "true" : "false");
+  dom.systemSubtabSaves.tabIndex = isSaves ? 0 : -1;
+
+  dom.systemEnvPanel.hidden = isSaves;
+  dom.saveSnapshotsSection.hidden = !isSaves;
+}
+
+function resolveSystemSubTab(sectionId?: string): SystemSubTabId {
+  const dom = getDom();
+  if (sectionId === "save-snapshots-section") {
+    return "saves";
+  }
+  if (sectionId) {
+    const sectionEl = document.getElementById(sectionId);
+    if (sectionEl && dom.saveSnapshotsSection.contains(sectionEl)) {
+      return "saves";
+    }
+  }
+  return "env";
 }
 
 export interface SwitchViewOptions {
@@ -66,9 +130,17 @@ export function switchView(viewName: ViewId, options?: SwitchViewOptions): void 
     btn.hidden = btn.dataset.headerView !== viewName;
   }
 
+  dom.btnTopbarLaunchWrc4.hidden = viewName === "play";
+
   if (options && options.sectionId) {
+    if (viewName === "video") {
+      setVideoSubTab(resolveVideoSubTab(options.sectionId));
+    } else if (viewName === "system") {
+      setSystemSubTab(resolveSystemSubTab(options.sectionId));
+    }
     const sectionEl = document.getElementById(options.sectionId);
     if (sectionEl) {
+      openAncestorDetails(sectionEl);
       if (options.focusView) {
         sectionEl.focus({ preventScroll: true });
       }
@@ -107,20 +179,25 @@ export function navigateToVideoSection(
   const focusEl = opts.focusEl;
   const focusSection = opts.focusSection !== false;
   switchView("video", { focusView: false });
+  setVideoSubTab(resolveVideoSubTab(sectionId, focusEl));
 
-  if (focusEl && isElementFocusable(focusEl)) {
-    focusEl.focus({ preventScroll: true });
-    if (typeof focusEl.scrollIntoView === "function") {
-      focusEl.scrollIntoView({
-        behavior: prefersReducedMotion() ? "auto" : "smooth",
-        block: "nearest",
-      });
+  if (focusEl) {
+    openAncestorDetails(focusEl);
+    if (isElementFocusable(focusEl)) {
+      focusEl.focus({ preventScroll: true });
+      if (typeof focusEl.scrollIntoView === "function") {
+        focusEl.scrollIntoView({
+          behavior: prefersReducedMotion() ? "auto" : "smooth",
+          block: "nearest",
+        });
+      }
+      return;
     }
-    return;
   }
 
   const sectionEl = sectionId ? document.getElementById(sectionId) : null;
   if (sectionEl) {
+    openAncestorDetails(sectionEl);
     if (focusSection) {
       sectionEl.focus({ preventScroll: true });
     }
@@ -271,8 +348,11 @@ export function renderLaunchDock(): void {
   }
 
   const anyBusy = hasAnyBusyOperation(state);
+  const launchLabel = state.busy.launch ? "Launching..." : "Play WRC 4";
   dom.btnLaunchWrc4.disabled = !hasGameDir || anyBusy;
-  setButtonText(dom.btnLaunchWrc4, state.busy.launch ? "Launching..." : "Play WRC 4");
+  setButtonText(dom.btnLaunchWrc4, launchLabel);
+  dom.btnTopbarLaunchWrc4.disabled = !hasGameDir || anyBusy;
+  setButtonText(dom.btnTopbarLaunchWrc4, launchLabel);
 
   const slot = dom.launchFeedbackSlot;
   if (state.notices.launch) {
