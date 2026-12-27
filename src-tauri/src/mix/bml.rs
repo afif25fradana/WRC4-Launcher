@@ -225,6 +225,7 @@ fn parse_bml_node(
             {
                 return Err(bml_err("BML attribute header extends past node bounds"));
             }
+            consume_budget(remaining_bytes, BML_ATTR_HEADER_SIZE)?;
             let asize = read_u32_le(node_slice, aoff)? as usize;
             let aunk = read_u32_le(node_slice, aoff + 4)?;
             if asize < BML_ATTR_HEADER_SIZE {
@@ -582,6 +583,77 @@ mod tests {
         assert!(
             !err.message.contains("depth"),
             "must reject invalid child_off before recursing: {}",
+            err.message
+        );
+    }
+
+    #[test]
+    fn bml_set_attr_preserves_align4_and_rejects_missing_key() {
+        let mut doc = sample_doc();
+        let scene = &mut doc.root.children[0];
+
+        scene.set_attr("OddLen", "0.75").expect("set OddLen");
+        let missing_err = scene
+            .set_attr("DoesNotExist", "1")
+            .expect_err("missing key must fail");
+        assert_eq!(missing_err.code, ErrorCode::MixPatchFailed);
+        assert_eq!(scene.get_attr("OddLen"), Some("0.75"));
+
+        for value in ["", "a", "ab", "abc", "70", "0.75"] {
+            doc.root.children[0]
+                .set_attr("OddLen", value)
+                .expect("update OddLen");
+            let bytes = serialize_bml(&doc).expect("serialize");
+            assert_eq!(
+                bytes.len() % 4,
+                0,
+                "serialized BML must remain 4-byte aligned"
+            );
+            let reparsed = parse_bml(&bytes).expect("reparse");
+            assert_eq!(reparsed.root.children[0].get_attr("OddLen"), Some(value));
+        }
+    }
+
+    #[test]
+    fn bml_parse_enforces_budget_on_dense_empty_attributes() {
+        // Craft a raw node with 0-byte name and 2 attributes whose key/value slen == 0.
+        // Without debiting BML_ATTR_HEADER_SIZE per attribute, only BML_NODE_HEADER_SIZE is debited.
+        let attr_cnt = 2u32;
+        let name_off = BML_NODE_HEADER_SIZE as u32;
+        let attr_off = name_off + 4; // 4-byte slen=0 for name
+        let attr_size = (BML_ATTR_HEADER_SIZE + 8) as u32; // header + key(slen=0) + val(slen=0)
+        let node_size = attr_off + attr_cnt * attr_size;
+
+        let mut node_buf = Vec::with_capacity(node_size as usize);
+        for field in [
+            0u32,      // unk0
+            name_off,  // name_off
+            node_size, // node_size
+            1u32,      // node_type
+            0u32,      // val_off
+            attr_cnt,  // attr_cnt
+            attr_off,  // attr_off
+            0u32,      // child_cnt
+            0u32,      // child_off
+        ] {
+            node_buf.extend_from_slice(&field.to_le_bytes());
+        }
+        node_buf.extend_from_slice(&0u32.to_le_bytes()); // name slen = 0
+        for _ in 0..attr_cnt {
+            node_buf.extend_from_slice(&attr_size.to_le_bytes());
+            node_buf.extend_from_slice(&0u32.to_le_bytes()); // unk
+            node_buf.extend_from_slice(&0u32.to_le_bytes()); // key slen = 0
+            node_buf.extend_from_slice(&0u32.to_le_bytes()); // val slen = 0
+        }
+
+        let mut seen = 0usize;
+        let mut tight_budget = BML_NODE_HEADER_SIZE + BML_ATTR_HEADER_SIZE;
+        let err = parse_bml_node(&node_buf, 0, 0, &mut seen, &mut tight_budget)
+            .expect_err("dense empty attributes must exhaust decoded byte budget");
+        assert_eq!(err.code, ErrorCode::MixPatchFailed);
+        assert!(
+            err.message.contains("budget"),
+            "unexpected error: {}",
             err.message
         );
     }

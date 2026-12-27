@@ -1,5 +1,6 @@
 pub mod bml;
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 
 use flate2::Compression;
@@ -133,6 +134,7 @@ pub fn parse_mix(raw: &[u8]) -> Result<MixArchive, LauncherError> {
     let mut total_payload_bytes: usize = 0;
     let mut off = table_off;
     let mut entries = Vec::with_capacity(count.min(1024));
+    let mut seen_names = HashSet::with_capacity(count.min(1024));
     for _ in 0..count {
         let nlen = read_u32_le(raw, off)? as usize;
         if nlen == 0 || nlen > 4096 {
@@ -159,6 +161,9 @@ pub fn parse_mix(raw: &[u8]) -> Result<MixArchive, LauncherError> {
             decoded.pop();
         }
         let name: String = decoded.into_iter().map(char::from).collect();
+        if !seen_names.insert(name.to_ascii_lowercase()) {
+            return Err(mix_err(format!("Duplicate MIX TOC entry `{name}`")));
+        }
 
         let data_off = read_u32_le(raw, meta_start)?;
         let comp_size = read_u32_le(raw, meta_start + 4)?;
@@ -656,5 +661,41 @@ mod tests {
                 .code,
             ErrorCode::MixPatchFailed
         );
+    }
+
+    #[test]
+    fn parse_mix_rejects_duplicate_case_insensitive_toc_names() {
+        let raw_bml = make_test_bml("Dup");
+        let comp1 = compress_raw_deflate(&raw_bml).expect("compress 1");
+        let comp2 = compress_raw_deflate(&raw_bml).expect("compress 2");
+        let dup_archive = MixArchive {
+            version: 1,
+            flags: 1,
+            entries: vec![
+                MixEntry {
+                    name: r"DATA\CAMERAS\CAMERAS.BML".to_string(),
+                    data_off: 0,
+                    comp_size: comp1.len() as u32,
+                    uncomp_size: raw_bml.len() as u32,
+                    eflags: EFLAGS_DEFLATE,
+                    ft_hi: 0,
+                    ft_lo: 0,
+                    payload: comp1,
+                },
+                MixEntry {
+                    name: r"data\cameras\cameras.bml".to_string(),
+                    data_off: 0,
+                    comp_size: comp2.len() as u32,
+                    uncomp_size: raw_bml.len() as u32,
+                    eflags: EFLAGS_DEFLATE,
+                    ft_hi: 0,
+                    ft_lo: 0,
+                    payload: comp2,
+                },
+            ],
+        };
+        let bytes = serialize_mix(&dup_archive).expect("serialize duplicate archive");
+        let err = parse_mix(&bytes).expect_err("duplicate case-insensitive TOC names must fail");
+        assert_eq!(err.code, ErrorCode::MixPatchFailed);
     }
 }

@@ -256,7 +256,11 @@ mod tests {
                     "disableVignetting": false,
                     "shadowQuality": "Stock",
                     "disableWaterDrops": false,
-                    "cleanCar": false
+                    "cleanCar": false,
+                    "cockpitFov": "Stock",
+                    "cockpitHeadInertia": "Stock",
+                    "reflectionsQuality": "Stock",
+                    "disableGroundGrass": false
                 }
             })
         );
@@ -576,6 +580,72 @@ mod tests {
         let raw_saved = std::fs::read_to_string(&save_path).expect("read saved");
         assert!(raw_saved.contains("\"disableMotionBlur\": true"));
         assert!(raw_saved.contains("\"disableBloom\": true"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v03x_9_key_settings_json_deserializes_with_v040_defaults() {
+        use crate::dto::{
+            CockpitFovPreset, CockpitHeadInertiaPreset, ReflectionsQualityPreset,
+            ShadowQualityPreset,
+        };
+
+        let dir = unique_temp_dir("v03x_compat");
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{
+                "schemaVersion": 1,
+                "manualGameDir": "D:\\Games\\WRC 4",
+                "preferredAffinityMode": "Default",
+                "lastDxvkSettings": {
+                    "maxFrameRate": 60,
+                    "presentInterval": 1,
+                    "dpiAware": true,
+                    "allowFse": false,
+                    "enableGraphicsPipelineLibrary": "Auto",
+                    "samplerAnisotropy": -1
+                },
+                "selectedGpu": null,
+                "dxvkHud": "Off",
+                "skipStockDialog": false,
+                "postLaunchBehavior": "KeepOpen",
+                "lastGameTweaks": {
+                    "skipIntro": true,
+                    "disableBloom": false,
+                    "disableDof": true,
+                    "disableMotionBlur": false,
+                    "disableLensFlare": false,
+                    "disableVignetting": true,
+                    "shadowQuality": "Low",
+                    "disableWaterDrops": false,
+                    "cleanCar": true
+                }
+            }"#,
+        )
+        .expect("write v0.3.x settings");
+
+        let loaded = load_from_path(&path).expect("v0.3.x 9-key settings must deserialize");
+        assert_eq!(loaded.schema_version, 1);
+        assert!(loaded.last_game_tweaks.skip_intro);
+        assert!(loaded.last_game_tweaks.disable_dof);
+        assert!(loaded.last_game_tweaks.disable_vignetting);
+        assert_eq!(
+            loaded.last_game_tweaks.shadow_quality,
+            ShadowQualityPreset::Low
+        );
+        assert!(loaded.last_game_tweaks.clean_car);
+        assert_eq!(loaded.last_game_tweaks.cockpit_fov, CockpitFovPreset::Stock);
+        assert_eq!(
+            loaded.last_game_tweaks.cockpit_head_inertia,
+            CockpitHeadInertiaPreset::Stock
+        );
+        assert_eq!(
+            loaded.last_game_tweaks.reflections_quality,
+            ReflectionsQualityPreset::Stock
+        );
+        assert!(!loaded.last_game_tweaks.disable_ground_grass);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

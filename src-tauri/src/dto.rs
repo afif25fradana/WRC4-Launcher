@@ -287,6 +287,28 @@ pub enum ShadowQualityPreset {
     High,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CockpitFovPreset {
+    #[default]
+    Stock,
+    Wide,
+    ExtraWide,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CockpitHeadInertiaPreset {
+    #[default]
+    Stock,
+    Dynamic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ReflectionsQualityPreset {
+    #[default]
+    Stock,
+    Performance,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GameTweaksConfig {
@@ -299,6 +321,10 @@ pub struct GameTweaksConfig {
     pub shadow_quality: ShadowQualityPreset,
     pub disable_water_drops: bool,
     pub clean_car: bool,
+    pub cockpit_fov: CockpitFovPreset,
+    pub cockpit_head_inertia: CockpitHeadInertiaPreset,
+    pub reflections_quality: ReflectionsQualityPreset,
+    pub disable_ground_grass: bool,
 }
 
 impl GameTweaksConfig {
@@ -319,6 +345,10 @@ impl GameTweaksConfig {
             && self.shadow_quality == ShadowQualityPreset::Stock
             && !self.disable_water_drops
             && !self.clean_car
+            && self.cockpit_fov == CockpitFovPreset::Stock
+            && self.cockpit_head_inertia == CockpitHeadInertiaPreset::Stock
+            && self.reflections_quality == ReflectionsQualityPreset::Stock
+            && !self.disable_ground_grass
     }
 
     pub fn active_count(&self) -> usize {
@@ -331,6 +361,10 @@ impl GameTweaksConfig {
             + usize::from(self.shadow_quality != ShadowQualityPreset::Stock)
             + usize::from(self.disable_water_drops)
             + usize::from(self.clean_car)
+            + usize::from(self.cockpit_fov != CockpitFovPreset::Stock)
+            + usize::from(self.cockpit_head_inertia != CockpitHeadInertiaPreset::Stock)
+            + usize::from(self.reflections_quality != ReflectionsQualityPreset::Stock)
+            + usize::from(self.disable_ground_grass)
     }
 }
 
@@ -741,7 +775,11 @@ mod tests {
                     "disableVignetting": false,
                     "shadowQuality": "Off",
                     "disableWaterDrops": false,
-                    "cleanCar": true
+                    "cleanCar": true,
+                    "cockpitFov": "Stock",
+                    "cockpitHeadInertia": "Stock",
+                    "reflectionsQuality": "Stock",
+                    "disableGroundGrass": false
                 },
                 "hasActiveTweaks": true,
                 "baseSource": "StagedMod",
@@ -799,6 +837,112 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(state).expect("liveState"),
                 json!(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn game_tweaks_config_13_key_round_trip_and_individual_field_toggles() {
+        let full = GameTweaksConfig {
+            skip_intro: true,
+            disable_bloom: true,
+            disable_dof: true,
+            disable_motion_blur: true,
+            disable_lens_flare: true,
+            disable_vignetting: true,
+            shadow_quality: ShadowQualityPreset::High,
+            disable_water_drops: true,
+            clean_car: true,
+            cockpit_fov: CockpitFovPreset::ExtraWide,
+            cockpit_head_inertia: CockpitHeadInertiaPreset::Dynamic,
+            reflections_quality: ReflectionsQualityPreset::Performance,
+            disable_ground_grass: true,
+        };
+        let serialized = serde_json::to_value(&full).expect("serialize 13-key GameTweaksConfig");
+        assert_eq!(
+            serialized,
+            json!({
+                "skipIntro": true,
+                "disableBloom": true,
+                "disableDof": true,
+                "disableMotionBlur": true,
+                "disableLensFlare": true,
+                "disableVignetting": true,
+                "shadowQuality": "High",
+                "disableWaterDrops": true,
+                "cleanCar": true,
+                "cockpitFov": "ExtraWide",
+                "cockpitHeadInertia": "Dynamic",
+                "reflectionsQuality": "Performance",
+                "disableGroundGrass": true
+            })
+        );
+        let roundtrip: GameTweaksConfig =
+            serde_json::from_value(serialized).expect("deserialize 13-key GameTweaksConfig");
+        assert_eq!(roundtrip, full);
+        assert!(!roundtrip.is_vanilla());
+        assert_eq!(roundtrip.active_count(), 13);
+
+        for (preset, expected) in [
+            (CockpitFovPreset::Stock, "Stock"),
+            (CockpitFovPreset::Wide, "Wide"),
+            (CockpitFovPreset::ExtraWide, "ExtraWide"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(preset).expect("fov preset"),
+                json!(expected)
+            );
+        }
+        for (preset, expected) in [
+            (CockpitHeadInertiaPreset::Stock, "Stock"),
+            (CockpitHeadInertiaPreset::Dynamic, "Dynamic"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(preset).expect("inertia preset"),
+                json!(expected)
+            );
+        }
+        for (preset, expected) in [
+            (ReflectionsQualityPreset::Stock, "Stock"),
+            (ReflectionsQualityPreset::Performance, "Performance"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(preset).expect("reflections preset"),
+                json!(expected)
+            );
+        }
+
+        type ToggleCase = (&'static str, fn(&mut GameTweaksConfig));
+        let single_field_cases: [ToggleCase; 13] = [
+            ("skip_intro", |c| c.skip_intro = true),
+            ("disable_bloom", |c| c.disable_bloom = true),
+            ("disable_dof", |c| c.disable_dof = true),
+            ("disable_motion_blur", |c| c.disable_motion_blur = true),
+            ("disable_lens_flare", |c| c.disable_lens_flare = true),
+            ("disable_vignetting", |c| c.disable_vignetting = true),
+            ("shadow_quality", |c| {
+                c.shadow_quality = ShadowQualityPreset::Low;
+            }),
+            ("disable_water_drops", |c| c.disable_water_drops = true),
+            ("clean_car", |c| c.clean_car = true),
+            ("cockpit_fov", |c| c.cockpit_fov = CockpitFovPreset::Wide),
+            ("cockpit_head_inertia", |c| {
+                c.cockpit_head_inertia = CockpitHeadInertiaPreset::Dynamic;
+            }),
+            ("reflections_quality", |c| {
+                c.reflections_quality = ReflectionsQualityPreset::Performance;
+            }),
+            ("disable_ground_grass", |c| c.disable_ground_grass = true),
+        ];
+
+        for (name, toggle) in single_field_cases {
+            let mut cfg = GameTweaksConfig::default();
+            toggle(&mut cfg);
+            assert!(!cfg.is_vanilla(), "{name} must make config non-vanilla");
+            assert_eq!(
+                cfg.active_count(),
+                1,
+                "{name} must contribute exactly 1 to active_count()"
             );
         }
     }

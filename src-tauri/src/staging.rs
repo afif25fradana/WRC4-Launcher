@@ -317,7 +317,7 @@ fn write_bytes_to_new_file(path: &Path, bytes: &[u8]) -> Result<(), LauncherErro
     Ok(())
 }
 
-fn guard_meta_subdirs(game_dir: &Path) -> Result<(), LauncherError> {
+pub(crate) fn guard_meta_subdirs(game_dir: &Path) -> Result<(), LauncherError> {
     for rel in [
         Path::new(LAUNCHER_META_DIR),
         Path::new(LAUNCHER_META_DIR).join(STAGING_SUBDIR).as_path(),
@@ -2091,6 +2091,9 @@ mod tests {
                                 vec![],
                             )],
                         ),
+                        elem("Scene", vec![("Type", "EnvMap")], vec![]),
+                        elem("Scene", vec![("Type", "CubeMap")], vec![]),
+                        elem("Scene", vec![("Type", "RearviewMirror")], vec![]),
                         elem(
                             "Scene",
                             vec![("Type", "ShadowMapLowRes")],
@@ -2100,6 +2103,8 @@ mod tests {
                                 vec![],
                             )],
                         ),
+                        elem("Scene", vec![("Type", "Reflection")], vec![]),
+                        elem("Scene", vec![("Type", "Reflection_SkyOnly")], vec![]),
                         elem(
                             "Scene",
                             vec![("Type", "WaterDrop")],
@@ -2118,10 +2123,22 @@ mod tests {
                                     vec![("Name", "OpaqueStaticSection")],
                                     vec![],
                                 ),
+                                elem("RenderSectionName", vec![("Name", "GrassSection")], vec![]),
+                                elem(
+                                    "RenderSectionName",
+                                    vec![("Name", "FoliageSection")],
+                                    vec![],
+                                ),
+                                elem(
+                                    "RenderSectionName",
+                                    vec![("Name", "ParticlesLowRes")],
+                                    vec![],
+                                ),
                                 elem("RenderSectionName", vec![("Name", "MotionBlur")], vec![]),
                                 elem("RenderSectionName", vec![("Name", "Bloom")], vec![]),
                             ],
                         ),
+                        elem("Scene", vec![("Type", "PhotoMode")], vec![]),
                     ],
                 ),
             };
@@ -2133,12 +2150,24 @@ mod tests {
                     vec![
                         elem(
                             "ShadowRenderTargetSection",
-                            vec![("RenderTargetGroup", "Shadow"), ("Enabled", "true")],
+                            vec![
+                                ("RenderTargetGroup", "Shadow"),
+                                ("Enabled", "true"),
+                                ("SizeBehaviour", "AbsoluteValue"),
+                                ("Width", "1792"),
+                                ("Height", "896"),
+                            ],
                             vec![],
                         ),
                         elem(
                             "ShadowRenderTargetSection",
-                            vec![("RenderTargetGroup", "LowResShadow"), ("Enabled", "true")],
+                            vec![
+                                ("RenderTargetGroup", "LowResShadow"),
+                                ("Enabled", "true"),
+                                ("SizeBehaviour", "AbsoluteValue"),
+                                ("Width", "512"),
+                                ("Height", "512"),
+                            ],
                             vec![],
                         ),
                         elem(
@@ -2149,6 +2178,106 @@ mod tests {
                             ],
                             vec![],
                         ),
+                        elem(
+                            "RenderTargetSection",
+                            vec![
+                                ("RenderTargetGroup", "Environment"),
+                                ("Enabled", "true"),
+                                ("SizeBehaviour", "AbsoluteValue"),
+                                ("Width", "128"),
+                                ("Height", "128"),
+                            ],
+                            vec![],
+                        ),
+                        elem(
+                            "RenderTargetSection",
+                            vec![
+                                ("RenderTargetGroup", "RearView"),
+                                ("Enabled", "true"),
+                                ("SizeBehaviour", "AbsoluteValue"),
+                                ("Width", "256"),
+                                ("Height", "256"),
+                            ],
+                            vec![],
+                        ),
+                        elem(
+                            "RenderTargetSection",
+                            vec![
+                                ("RenderTargetGroup", "BonnetReflection"),
+                                ("Enabled", "true"),
+                                ("SizeBehaviour", "ScreenPercentage"),
+                                ("Width", "50"),
+                                ("Height", "50"),
+                            ],
+                            vec![],
+                        ),
+                        elem(
+                            "RenderTargetSection",
+                            vec![
+                                ("RenderTargetGroup", "DynamicReflection"),
+                                ("Enabled", "true"),
+                                ("SizeBehaviour", "ClosestPowerOf2OfScreenPercentage"),
+                                ("Width", "25"),
+                                ("Height", "25"),
+                            ],
+                            vec![],
+                        ),
+                        elem(
+                            "RenderTargetSection",
+                            vec![
+                                ("RenderTargetGroup", "RealTimeScreen"),
+                                ("Enabled", "true"),
+                                ("SizeBehaviour", "AbsoluteValue"),
+                                ("Width", "512"),
+                                ("Height", "256"),
+                            ],
+                            vec![],
+                        ),
+                    ],
+                ),
+            };
+            let make_cockpit_cam = |cam_name: &str, model_count: usize| -> BmlNode {
+                let mut children = vec![elem(
+                    "m_oBehaviours",
+                    vec![
+                        ("m_uiClassId", "BehavSpeedToFocal"),
+                        ("m_bEnabled", "false"),
+                        ("MinSpeed", "10"),
+                        ("MaxSpeed", "160"),
+                        ("MinSpeedFocal", "58"),
+                        ("MaxSpeedFocal", "72"),
+                    ],
+                    vec![],
+                )];
+                for _ in 0..model_count {
+                    children.push(elem(
+                        "m_psModelParams",
+                        vec![],
+                        vec![elem(
+                            "m_psParams",
+                            vec![("m_fMovementPercentage", "0.2")],
+                            vec![],
+                        )],
+                    ));
+                }
+                elem(
+                    "psCameras",
+                    vec![
+                        ("m_uiClassId", "PhysicCockpitCamera"),
+                        ("m_szCameraName", cam_name),
+                        ("m_fMovementPercentage", "0.2"),
+                    ],
+                    children,
+                )
+            };
+            let cameras_doc = BmlDocument {
+                version: 0,
+                root: elem(
+                    "CamerasRoot",
+                    vec![],
+                    vec![
+                        make_cockpit_cam("COCKPIT_2012", 17),
+                        make_cockpit_cam("COCKPIT_2012_NEAR", 15),
                     ],
                 ),
             };
@@ -2162,6 +2291,7 @@ mod tests {
                 entries: vec![
                     make_entry(r"DATA\RENDERPIPELINE_GAMEWORLD.BML", rp_doc),
                     make_entry(r"DATA\RENDERTARGETCONFIGURATION.BML", rt_doc),
+                    make_entry(r"DATA\CAMERAS\CAMERAS.BML", cameras_doc),
                     make_entry(r"DATA\PHYSICS\CARS.BML", phys_doc),
                 ],
             })
@@ -2282,5 +2412,49 @@ mod tests {
             .collect();
         assert!(!restored_names.contains(&"MotionBlur"));
         assert!(!restored_names.contains(&"Bloom"));
+
+        // Staging an incompatible third-party Data.mix (missing CAMERAS.BML) while v0.4.0 tweaks are active aborts atomically.
+        let v040_manifest = TweaksManifest {
+            schema_version: TWEAKS_MANIFEST_SCHEMA_VERSION,
+            base_source: DataMixBaseSource::Vanilla,
+            base_sha256: vanilla_sha.to_string(),
+            composed_sha256: vanilla_sha.to_string(),
+            deploy_mode: DeployMode::Hardlink,
+            applied_tweaks: GameTweaksConfig {
+                cockpit_fov: crate::dto::CockpitFovPreset::Wide,
+                reflections_quality: crate::dto::ReflectionsQualityPreset::Performance,
+                disable_ground_grass: true,
+                ..GameTweaksConfig::default()
+            },
+        };
+        write_test_file(
+            &tweaks_manifest_path,
+            &serde_json::to_vec_pretty(&v040_manifest).expect("serialize v0.4.0 manifest"),
+        );
+
+        let mut incompatible_arch = parse_mix(&build_data_mix("incompat")).expect("parse");
+        incompatible_arch
+            .entries
+            .retain(|e| !e.name.eq_ignore_ascii_case(r"DATA\CAMERAS\CAMERAS.BML"));
+        let incompat_mod_path = mod_dir.path().join("incompat_data.mix");
+        write_test_file(
+            &incompat_mod_path,
+            &serialize_mix(&incompatible_arch).expect("serialize incompat"),
+        );
+        let pre_abort_live = fs::read(dir.path().join("Data.mix")).expect("read pre-abort live");
+        let abort_err = stage_mod_file_with(
+            dir.path(),
+            "Data.mix",
+            &incompat_mod_path.to_string_lossy(),
+            &catalog,
+            || Ok(false),
+            hard_link_paths,
+        )
+        .expect_err("incompatible third-party Data.mix must abort atomically");
+        assert_eq!(abort_err.code, ErrorCode::MixPatchFailed);
+        assert_eq!(
+            fs::read(dir.path().join("Data.mix")).expect("live Data.mix unchanged after abort"),
+            pre_abort_live
+        );
     }
 }

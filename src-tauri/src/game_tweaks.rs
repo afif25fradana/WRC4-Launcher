@@ -6,8 +6,8 @@ use tauri::Manager;
 
 use crate::AppState;
 use crate::dto::{
-    DataMixBaseSource, DataMixLiveState, DeployMode, GameTweaksConfig, GameTweaksStatus,
-    ShadowQualityPreset,
+    CockpitFovPreset, CockpitHeadInertiaPreset, DataMixBaseSource, DataMixLiveState, DeployMode,
+    GameTweaksConfig, GameTweaksStatus, ReflectionsQualityPreset, ShadowQualityPreset,
 };
 use crate::error::{ErrorCode, LauncherError};
 use crate::mix::bml::{BmlDocument, BmlNode, parse_bml};
@@ -31,10 +31,36 @@ const TWEAKS_SUBDIR: &str = "tweaks";
 const COMPOSED_DATA_MIX_FILE: &str = "Data.mix.composed";
 const TWEAKS_MANIFEST_FILE: &str = "tweaks_manifest.json";
 
-const BML_INITPHASE: &str = r"DATA\FSM\INITPHASE.BML";
-const BML_RENDERPIPELINE: &str = r"DATA\RENDERPIPELINE_GAMEWORLD.BML";
-const BML_RENDERTARGETS: &str = r"DATA\RENDERTARGETCONFIGURATION.BML";
-const BML_DIRTPROPERTIES: &str = r"DATA\DIRTPROPERTIES.BML";
+const BML_INIT_PHASE: &str = r"DATA\FSM\INITPHASE.BML";
+const BML_RENDER_PIPELINE: &str = r"DATA\RENDERPIPELINE_GAMEWORLD.BML";
+const BML_RENDER_TARGETS: &str = r"DATA\RENDERTARGETCONFIGURATION.BML";
+const BML_DIRT_PROPERTIES: &str = r"DATA\DIRTPROPERTIES.BML";
+const BML_CAMERAS: &str = r"DATA\CAMERAS\CAMERAS.BML";
+
+const ALLOWED_BML_TARGETS: [&str; 5] = [
+    BML_INIT_PHASE,
+    BML_RENDER_PIPELINE,
+    BML_RENDER_TARGETS,
+    BML_DIRT_PROPERTIES,
+    BML_CAMERAS,
+];
+
+fn patch_allowlisted_bml_entry(
+    archive: &mut MixArchive,
+    target_path: &str,
+    f: impl FnOnce(&mut BmlDocument) -> Result<(), LauncherError>,
+) -> Result<(), LauncherError> {
+    if !ALLOWED_BML_TARGETS
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(target_path))
+    {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            format!("Refusing to patch non-allowlisted BML entry `{target_path}`"),
+        ));
+    }
+    patch_bml_entry(archive, target_path, f)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -261,6 +287,16 @@ fn mutate_render_pipeline(
                 if !race_drops.is_empty() {
                     remove_render_sections(scene, &race_drops);
                 }
+                if tweaks.disable_ground_grass {
+                    let before = scene.children.len();
+                    remove_render_sections(scene, &["GrassSection"]);
+                    if scene.children.len() == before {
+                        return Err(LauncherError::new(
+                            ErrorCode::MixPatchFailed,
+                            "Expected <RenderSectionName Name=\"GrassSection\"> in <Scene Type=\"Race\">",
+                        ));
+                    }
+                }
             }
             Some("WaterDrop") => {
                 found_water = true;
@@ -295,38 +331,257 @@ fn mutate_render_pipeline(
 
 fn mutate_render_targets(
     doc: &mut BmlDocument,
-    preset: ShadowQualityPreset,
+    tweaks: &GameTweaksConfig,
 ) -> Result<(), LauncherError> {
-    let (shadow_dims, lowres_dims) = match preset {
-        ShadowQualityPreset::Low => (("896", "448"), ("256", "256")),
-        ShadowQualityPreset::High => (("2048", "1024"), ("1024", "1024")),
-        ShadowQualityPreset::Off | ShadowQualityPreset::Stock => return Ok(()),
+    let shadow_dims = match tweaks.shadow_quality {
+        ShadowQualityPreset::Low => Some((("896", "448"), ("256", "256"))),
+        ShadowQualityPreset::High => Some((("2048", "1024"), ("1024", "1024"))),
+        ShadowQualityPreset::Off | ShadowQualityPreset::Stock => None,
     };
+    let patch_reflections = tweaks.reflections_quality == ReflectionsQualityPreset::Performance;
+    if shadow_dims.is_none() && !patch_reflections {
+        return Ok(());
+    }
 
-    let mut updates = 0usize;
+    const REFL_SPECS: [(&str, &str, &str, &str); 5] = [
+        ("Environment", "AbsoluteValue", "64", "64"),
+        ("RearView", "AbsoluteValue", "128", "128"),
+        ("BonnetReflection", "ScreenPercentage", "25", "25"),
+        (
+            "DynamicReflection",
+            "ClosestPowerOf2OfScreenPercentage",
+            "16",
+            "16",
+        ),
+        ("RealTimeScreen", "AbsoluteValue", "256", "128"),
+    ];
+
+    let mut shadow_count = 0usize;
+    let mut lowres_shadow_count = 0usize;
+    let mut refl_counts = [0usize; 5];
+
     for child in &mut doc.root.children {
-        if child.node_type != 1 || child.name != "ShadowRenderTargetSection" {
+        if child.node_type != 1 {
             continue;
         }
-        match child.get_attr("RenderTargetGroup") {
-            Some("Shadow") => {
-                child.set_attr("Width", shadow_dims.0)?;
-                child.set_attr("Height", shadow_dims.1)?;
-                updates += 1;
+        if let Some((s_dims, l_dims)) = shadow_dims
+            && child.name == "ShadowRenderTargetSection"
+        {
+            match child.get_attr("RenderTargetGroup") {
+                Some("Shadow") => {
+                    if child.get_attr("SizeBehaviour") != Some("AbsoluteValue") {
+                        return Err(LauncherError::new(
+                            ErrorCode::MixPatchFailed,
+                            "Unexpected SizeBehaviour on ShadowRenderTargetSection `Shadow`",
+                        ));
+                    }
+                    child.set_attr("Width", s_dims.0)?;
+                    child.set_attr("Height", s_dims.1)?;
+                    shadow_count += 1;
+                }
+                Some("LowResShadow") => {
+                    if child.get_attr("SizeBehaviour") != Some("AbsoluteValue") {
+                        return Err(LauncherError::new(
+                            ErrorCode::MixPatchFailed,
+                            "Unexpected SizeBehaviour on ShadowRenderTargetSection `LowResShadow`",
+                        ));
+                    }
+                    child.set_attr("Width", l_dims.0)?;
+                    child.set_attr("Height", l_dims.1)?;
+                    lowres_shadow_count += 1;
+                }
+                _ => {}
             }
-            Some("LowResShadow") => {
-                child.set_attr("Width", lowres_dims.0)?;
-                child.set_attr("Height", lowres_dims.1)?;
-                updates += 1;
+        }
+        if patch_reflections && child.name == "RenderTargetSection" {
+            let Some(group) = child.get_attr("RenderTargetGroup") else {
+                continue;
+            };
+            if let Some((idx, (_, expected_sb, w, h))) = REFL_SPECS
+                .iter()
+                .enumerate()
+                .find(|(_, (name, _, _, _))| *name == group)
+            {
+                if child.get_attr("SizeBehaviour") != Some(*expected_sb) {
+                    return Err(LauncherError::new(
+                        ErrorCode::MixPatchFailed,
+                        format!(
+                            "Unexpected SizeBehaviour on RenderTargetSection `{group}` (expected `{expected_sb}`)"
+                        ),
+                    ));
+                }
+                child.set_attr("Width", w)?;
+                child.set_attr("Height", h)?;
+                refl_counts[idx] += 1;
+            }
+        }
+    }
+
+    if shadow_dims.is_some() && (shadow_count != 1 || lowres_shadow_count != 1) {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            format!(
+                "Expected 1 Shadow and 1 LowResShadow node, updated ({shadow_count}, {lowres_shadow_count})"
+            ),
+        ));
+    }
+    if patch_reflections && refl_counts != [1, 1, 1, 1, 1] {
+        return Err(LauncherError::new(
+            ErrorCode::MixPatchFailed,
+            format!(
+                "Expected 5 unique reflection RenderTargetSection nodes, updated {refl_counts:?}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn mutate_single_cockpit_camera(
+    cam: &mut BmlNode,
+    expected_models: usize,
+    tweaks: &GameTweaksConfig,
+) -> Result<(), LauncherError> {
+    if tweaks.cockpit_fov != CockpitFovPreset::Stock {
+        let (min_focal, max_focal) = match tweaks.cockpit_fov {
+            CockpitFovPreset::Wide => ("66", "85"),
+            CockpitFovPreset::ExtraWide => ("70", "90"),
+            CockpitFovPreset::Stock => unreachable!(),
+        };
+        let mut behaviours: Vec<&mut BmlNode> = cam
+            .children
+            .iter_mut()
+            .filter(|c| {
+                c.node_type == 1
+                    && c.name == "m_oBehaviours"
+                    && c.get_attr("m_uiClassId") == Some("BehavSpeedToFocal")
+            })
+            .collect();
+        if behaviours.len() != 1 {
+            return Err(LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                format!(
+                    "Expected 1 BehavSpeedToFocal child on cockpit camera, found {}",
+                    behaviours.len()
+                ),
+            ));
+        }
+        let behav = &mut behaviours[0];
+        let min_speed: f64 = behav
+            .get_attr("MinSpeed")
+            .ok_or_else(|| {
+                LauncherError::new(
+                    ErrorCode::MixPatchFailed,
+                    "Missing MinSpeed on BehavSpeedToFocal",
+                )
+            })?
+            .parse()
+            .map_err(|_| {
+                LauncherError::new(
+                    ErrorCode::MixPatchFailed,
+                    "Invalid MinSpeed float on BehavSpeedToFocal",
+                )
+            })?;
+        let max_speed: f64 = behav
+            .get_attr("MaxSpeed")
+            .ok_or_else(|| {
+                LauncherError::new(
+                    ErrorCode::MixPatchFailed,
+                    "Missing MaxSpeed on BehavSpeedToFocal",
+                )
+            })?
+            .parse()
+            .map_err(|_| {
+                LauncherError::new(
+                    ErrorCode::MixPatchFailed,
+                    "Invalid MaxSpeed float on BehavSpeedToFocal",
+                )
+            })?;
+        if !(min_speed.is_finite() && max_speed.is_finite() && max_speed > min_speed) {
+            return Err(LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                format!("Invalid BehavSpeedToFocal speed range: {min_speed}..{max_speed}"),
+            ));
+        }
+        behav.set_attr("m_bEnabled", "true")?;
+        behav.set_attr("MinSpeedFocal", min_focal)?;
+        behav.set_attr("MaxSpeedFocal", max_focal)?;
+    }
+
+    if tweaks.cockpit_head_inertia == CockpitHeadInertiaPreset::Dynamic {
+        cam.set_attr("m_fMovementPercentage", "0.75")?;
+        let mut model_params: Vec<&mut BmlNode> = cam
+            .children
+            .iter_mut()
+            .filter(|c| c.node_type == 1 && c.name == "m_psModelParams")
+            .collect();
+        if model_params.len() != expected_models {
+            return Err(LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                format!(
+                    "Expected {expected_models} <m_psModelParams> children on cockpit camera, found {}",
+                    model_params.len()
+                ),
+            ));
+        }
+        for mp in &mut model_params {
+            let mut params: Vec<&mut BmlNode> = mp
+                .children
+                .iter_mut()
+                .filter(|c| c.node_type == 1 && c.name == "m_psParams")
+                .collect();
+            if params.len() != 1 {
+                return Err(LauncherError::new(
+                    ErrorCode::MixPatchFailed,
+                    format!(
+                        "Expected 1 <m_psParams> child per <m_psModelParams>, found {}",
+                        params.len()
+                    ),
+                ));
+            }
+            params[0].set_attr("m_fMovementPercentage", "0.75")?;
+        }
+    }
+
+    Ok(())
+}
+
+fn visit_cockpit_cameras(
+    node: &mut BmlNode,
+    tweaks: &GameTweaksConfig,
+    counts: &mut (usize, usize),
+) -> Result<(), LauncherError> {
+    if node.node_type == 1
+        && node.name == "psCameras"
+        && node.get_attr("m_uiClassId") == Some("PhysicCockpitCamera")
+    {
+        match node.get_attr("m_szCameraName") {
+            Some("COCKPIT_2012") => {
+                counts.0 += 1;
+                mutate_single_cockpit_camera(node, 17, tweaks)?;
+            }
+            Some("COCKPIT_2012_NEAR") => {
+                counts.1 += 1;
+                mutate_single_cockpit_camera(node, 15, tweaks)?;
             }
             _ => {}
         }
     }
+    for child in &mut node.children {
+        visit_cockpit_cameras(child, tweaks, counts)?;
+    }
+    Ok(())
+}
 
-    if updates != 2 {
+fn mutate_cameras(doc: &mut BmlDocument, tweaks: &GameTweaksConfig) -> Result<(), LauncherError> {
+    let mut counts = (0usize, 0usize);
+    visit_cockpit_cameras(&mut doc.root, tweaks, &mut counts)?;
+    if counts != (1, 1) {
         return Err(LauncherError::new(
             ErrorCode::MixPatchFailed,
-            format!("Expected 2 ShadowRenderTargetSection nodes, updated {updates}"),
+            format!(
+                "Expected 1 COCKPIT_2012 and 1 COCKPIT_2012_NEAR camera, found {:?}",
+                counts
+            ),
         ));
     }
     Ok(())
@@ -356,26 +611,106 @@ fn mutate_dirt_properties(doc: &mut BmlDocument) -> Result<(), LauncherError> {
 }
 
 fn verify_post_patch_invariants(archive: &MixArchive) -> Result<(), LauncherError> {
-    let rt_doc = find_bml_entry(archive, BML_RENDERTARGETS)?;
-    for required_group in ["Shadow", "LowResShadow", "WindshieldDropsAndDirt"] {
-        let enabled = rt_doc
+    let rt_doc = find_bml_entry(archive, BML_RENDER_TARGETS)?;
+    for required_group in [
+        "Shadow",
+        "LowResShadow",
+        "WindshieldDropsAndDirt",
+        "Environment",
+        "RearView",
+        "BonnetReflection",
+        "DynamicReflection",
+        "RealTimeScreen",
+    ] {
+        let matches: Vec<&BmlNode> = rt_doc
             .root
             .children
             .iter()
-            .find(|c| c.node_type == 1 && c.get_attr("RenderTargetGroup") == Some(required_group))
-            .and_then(|c| c.get_attr("Enabled"));
-        if enabled != Some("true") {
+            .filter(|c| c.node_type == 1 && c.get_attr("RenderTargetGroup") == Some(required_group))
+            .collect();
+        if matches.len() != 1 || matches[0].get_attr("Enabled") != Some("true") {
             return Err(LauncherError::new(
                 ErrorCode::MixPatchFailed,
                 format!(
-                    "Safety invariant failed: RenderTargetGroup `{required_group}` must stay Enabled=\"true\""
+                    "Safety invariant failed: RenderTargetGroup `{required_group}` must have a unique Enabled=\"true\" entry"
                 ),
             ));
         }
+
+        let node = matches[0];
+        let parse_dim = |attr: &str| -> Result<u32, LauncherError> {
+            node.get_attr(attr)
+                .ok_or_else(|| {
+                    LauncherError::new(
+                        ErrorCode::MixPatchFailed,
+                        format!("Safety invariant failed: `{required_group}` missing `{attr}`"),
+                    )
+                })?
+                .parse::<u32>()
+                .map_err(|_| {
+                    LauncherError::new(
+                        ErrorCode::MixPatchFailed,
+                        format!(
+                            "Safety invariant failed: `{required_group}` has non-numeric `{attr}`"
+                        ),
+                    )
+                })
+        };
+
+        match required_group {
+            "Environment" | "RearView" => {
+                let w = parse_dim("Width")?;
+                let h = parse_dim("Height")?;
+                if !(w == h && w >= 16 && w.is_power_of_two()) {
+                    return Err(LauncherError::new(
+                        ErrorCode::MixPatchFailed,
+                        format!(
+                            "Safety invariant failed: `{required_group}` dims {w}x{h} must be power-of-two square >= 16"
+                        ),
+                    ));
+                }
+            }
+            "RealTimeScreen" => {
+                let w = parse_dim("Width")?;
+                let h = parse_dim("Height")?;
+                if w < 16 || h < 16 {
+                    return Err(LauncherError::new(
+                        ErrorCode::MixPatchFailed,
+                        format!(
+                            "Safety invariant failed: `RealTimeScreen` dims {w}x{h} must be >= 16"
+                        ),
+                    ));
+                }
+            }
+            "BonnetReflection" | "DynamicReflection" => {
+                let w = parse_dim("Width")?;
+                let h = parse_dim("Height")?;
+                if !((1..=100).contains(&w) && (1..=100).contains(&h)) {
+                    return Err(LauncherError::new(
+                        ErrorCode::MixPatchFailed,
+                        format!(
+                            "Safety invariant failed: `{required_group}` percentage {w}x{h} out of 1..=100"
+                        ),
+                    ));
+                }
+            }
+            _ => {}
+        }
     }
 
-    let rp_doc = find_bml_entry(archive, BML_RENDERPIPELINE)?;
-    for required_scene in ["Race", "WaterDrop", "Shadowmap", "ShadowMapLowRes"] {
+    let rp_doc = find_bml_entry(archive, BML_RENDER_PIPELINE)?;
+    for required_scene in [
+        "Shadowmap",
+        "EnvMap",
+        "CubeMap",
+        "RearviewMirror",
+        "ShadowMapLowRes",
+        "Reflection",
+        "Reflection_SkyOnly",
+        "WaterDrop",
+        "Race",
+        "PhotoMode",
+    ] {
         let present = rp_doc.root.children.iter().any(|c| {
             c.node_type == 1 && c.name == "Scene" && c.get_attr("Type") == Some(required_scene)
         });
@@ -384,6 +719,33 @@ fn verify_post_patch_invariants(archive: &MixArchive) -> Result<(), LauncherErro
                 ErrorCode::MixPatchFailed,
                 format!(
                     "Safety invariant failed: <Scene Type=\"{required_scene}\"> must remain present"
+                ),
+            ));
+        }
+    }
+
+    let race_scene = rp_doc
+        .root
+        .children
+        .iter()
+        .find(|c| c.node_type == 1 && c.name == "Scene" && c.get_attr("Type") == Some("Race"))
+        .ok_or_else(|| {
+            LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                "Safety invariant failed: <Scene Type=\"Race\"> missing",
+            )
+        })?;
+    for required_section in ["FoliageSection", "ParticlesLowRes"] {
+        let has_section = race_scene.children.iter().any(|c| {
+            c.node_type == 1
+                && c.name == "RenderSectionName"
+                && c.get_attr("Name") == Some(required_section)
+        });
+        if !has_section {
+            return Err(LauncherError::new(
+                ErrorCode::MixPatchFailed,
+                format!(
+                    "Safety invariant failed: <Scene Type=\"Race\"> must retain `{required_section}`"
                 ),
             ));
         }
@@ -401,7 +763,7 @@ pub(crate) fn compose_data_mix_bytes(
     let mut archive = parse_mix(base_bytes)?;
 
     if tweaks.skip_intro {
-        patch_bml_entry(&mut archive, BML_INITPHASE, mutate_initphase)?;
+        patch_allowlisted_bml_entry(&mut archive, BML_INIT_PHASE, mutate_initphase)?;
     }
 
     let needs_pipeline_patch = tweaks.disable_bloom
@@ -410,9 +772,10 @@ pub(crate) fn compose_data_mix_bytes(
         || tweaks.disable_lens_flare
         || tweaks.disable_vignetting
         || tweaks.disable_water_drops
-        || tweaks.shadow_quality == ShadowQualityPreset::Off;
+        || tweaks.shadow_quality == ShadowQualityPreset::Off
+        || tweaks.disable_ground_grass;
     if needs_pipeline_patch {
-        patch_bml_entry(&mut archive, BML_RENDERPIPELINE, |doc| {
+        patch_allowlisted_bml_entry(&mut archive, BML_RENDER_PIPELINE, |doc| {
             mutate_render_pipeline(doc, &tweaks)
         })?;
     }
@@ -420,14 +783,23 @@ pub(crate) fn compose_data_mix_bytes(
     if matches!(
         tweaks.shadow_quality,
         ShadowQualityPreset::Low | ShadowQualityPreset::High
-    ) {
-        patch_bml_entry(&mut archive, BML_RENDERTARGETS, |doc| {
-            mutate_render_targets(doc, tweaks.shadow_quality)
+    ) || tweaks.reflections_quality != ReflectionsQualityPreset::Stock
+    {
+        patch_allowlisted_bml_entry(&mut archive, BML_RENDER_TARGETS, |doc| {
+            mutate_render_targets(doc, &tweaks)
         })?;
     }
 
     if tweaks.clean_car {
-        patch_bml_entry(&mut archive, BML_DIRTPROPERTIES, mutate_dirt_properties)?;
+        patch_allowlisted_bml_entry(&mut archive, BML_DIRT_PROPERTIES, mutate_dirt_properties)?;
+    }
+
+    if tweaks.cockpit_fov != CockpitFovPreset::Stock
+        || tweaks.cockpit_head_inertia != CockpitHeadInertiaPreset::Stock
+    {
+        patch_allowlisted_bml_entry(&mut archive, BML_CAMERAS, |doc| {
+            mutate_cameras(doc, &tweaks)
+        })?;
     }
 
     verify_post_patch_invariants(&archive)?;
@@ -533,6 +905,7 @@ where
     let staged_entry = staged_entry_for_data_mix(game_dir)?;
 
     if tweaks.is_vanilla() {
+        crate::staging::guard_meta_subdirs(game_dir)?;
         let mut txn = StagingTxnRollback::new();
         txn.snapshot(&target)?;
         txn.snapshot(&composed_path)?;
@@ -1050,6 +1423,9 @@ mod tests {
                     vec![],
                 )],
             ),
+            elem("Scene", vec![("Type", "EnvMap")], vec![]),
+            elem("Scene", vec![("Type", "CubeMap")], vec![]),
+            elem("Scene", vec![("Type", "RearviewMirror")], vec![]),
             elem(
                 "Scene",
                 vec![("Type", "ShadowMapLowRes")],
@@ -1059,6 +1435,8 @@ mod tests {
                     vec![],
                 )],
             ),
+            elem("Scene", vec![("Type", "Reflection")], vec![]),
+            elem("Scene", vec![("Type", "Reflection_SkyOnly")], vec![]),
             elem(
                 "Scene",
                 vec![("Type", "WaterDrop")],
@@ -1068,6 +1446,7 @@ mod tests {
                     vec![],
                 )],
             ),
+            elem("Scene", vec![("Type", "PhotoMode")], vec![]),
         ];
         if include_race {
             rp_scenes.push(elem(
@@ -1077,6 +1456,17 @@ mod tests {
                     elem(
                         "RenderSectionName",
                         vec![("Name", "OpaqueStaticSection")],
+                        vec![],
+                    ),
+                    elem("RenderSectionName", vec![("Name", "GrassSection")], vec![]),
+                    elem(
+                        "RenderSectionName",
+                        vec![("Name", "FoliageSection")],
+                        vec![],
+                    ),
+                    elem(
+                        "RenderSectionName",
+                        vec![("Name", "ParticlesLowRes")],
                         vec![],
                     ),
                     elem("RenderSectionName", vec![("Name", "Flare")], vec![]),
@@ -1111,6 +1501,7 @@ mod tests {
                         vec![
                             ("RenderTargetGroup", "Shadow"),
                             ("Enabled", "true"),
+                            ("SizeBehaviour", "AbsoluteValue"),
                             ("Width", "1792"),
                             ("Height", "896"),
                         ],
@@ -1121,6 +1512,7 @@ mod tests {
                         vec![
                             ("RenderTargetGroup", "LowResShadow"),
                             ("Enabled", "true"),
+                            ("SizeBehaviour", "AbsoluteValue"),
                             ("Width", "512"),
                             ("Height", "512"),
                         ],
@@ -1134,7 +1526,146 @@ mod tests {
                         ],
                         vec![],
                     ),
+                    elem(
+                        "RenderTargetSection",
+                        vec![
+                            ("RenderTargetGroup", "Environment"),
+                            ("Enabled", "true"),
+                            ("SizeBehaviour", "AbsoluteValue"),
+                            ("Width", "128"),
+                            ("Height", "128"),
+                        ],
+                        vec![],
+                    ),
+                    elem(
+                        "RenderTargetSection",
+                        vec![
+                            ("RenderTargetGroup", "RearView"),
+                            ("Enabled", "true"),
+                            ("SizeBehaviour", "AbsoluteValue"),
+                            ("Width", "256"),
+                            ("Height", "256"),
+                        ],
+                        vec![],
+                    ),
+                    elem(
+                        "RenderTargetSection",
+                        vec![
+                            ("RenderTargetGroup", "BonnetReflection"),
+                            ("Enabled", "true"),
+                            ("SizeBehaviour", "ScreenPercentage"),
+                            ("Width", "50"),
+                            ("Height", "50"),
+                        ],
+                        vec![],
+                    ),
+                    elem(
+                        "RenderTargetSection",
+                        vec![
+                            ("RenderTargetGroup", "DynamicReflection"),
+                            ("Enabled", "true"),
+                            ("SizeBehaviour", "ClosestPowerOf2OfScreenPercentage"),
+                            ("Width", "25"),
+                            ("Height", "25"),
+                        ],
+                        vec![],
+                    ),
+                    elem(
+                        "RenderTargetSection",
+                        vec![
+                            ("RenderTargetGroup", "RealTimeScreen"),
+                            ("Enabled", "true"),
+                            ("SizeBehaviour", "AbsoluteValue"),
+                            ("Width", "512"),
+                            ("Height", "256"),
+                        ],
+                        vec![],
+                    ),
                 ],
+            ),
+        };
+
+        let make_cockpit_cam = |cam_name: &str, model_count: usize| -> BmlNode {
+            let mut children = vec![elem(
+                "m_oBehaviours",
+                vec![
+                    ("m_uiClassId", "BehavSpeedToFocal"),
+                    ("m_bEnabled", "false"),
+                    ("MinSpeed", "10"),
+                    ("MaxSpeed", "160"),
+                    ("MinSpeedFocal", "58"),
+                    ("MaxSpeedFocal", "72"),
+                ],
+                vec![],
+            )];
+            for idx in 0..model_count {
+                let pos = format!("0.{idx},0.5,1.0");
+                children.push(elem(
+                    "m_psModelParams",
+                    vec![("ModelIndex", "0")],
+                    vec![elem(
+                        "m_psParams",
+                        vec![
+                            ("m_fMovementPercentage", "0.2"),
+                            ("m_vLocalPos", pos.as_str()),
+                        ],
+                        vec![],
+                    )],
+                ));
+            }
+            elem(
+                "psCameras",
+                vec![
+                    ("m_uiClassId", "PhysicCockpitCamera"),
+                    ("m_szCameraName", cam_name),
+                    ("m_fMovementPercentage", "0.2"),
+                    ("m_fSpeedTargetFactor", "0.5"),
+                    ("m_fSpeedTargetLinearity", "1.0"),
+                    ("m_bLookToApex", "true"),
+                ],
+                children,
+            )
+        };
+
+        let make_other_cam = |class_id: &str, cam_name: &str| -> BmlNode {
+            elem(
+                "psCameras",
+                vec![
+                    ("m_uiClassId", class_id),
+                    ("m_szCameraName", cam_name),
+                    ("m_fMovementPercentage", "0.2"),
+                ],
+                vec![elem(
+                    "m_oBehaviours",
+                    vec![
+                        ("m_uiClassId", "BehavSpeedToFocal"),
+                        ("m_bEnabled", "false"),
+                        ("MinSpeed", "10"),
+                        ("MaxSpeed", "160"),
+                        ("MinSpeedFocal", "55"),
+                        ("MaxSpeedFocal", "65"),
+                    ],
+                    vec![],
+                )],
+            )
+        };
+
+        let cameras_doc = BmlDocument {
+            version: 0,
+            root: elem(
+                "CamerasRoot",
+                vec![],
+                vec![elem(
+                    "CameraGroup",
+                    vec![],
+                    vec![
+                        make_cockpit_cam("COCKPIT_2012", 17),
+                        make_cockpit_cam("COCKPIT_2012_NEAR", 15),
+                        make_other_cam("PhysicCockpitCamera", "BONNET"),
+                        make_other_cam("PhysicGroundCamera", "GROUND"),
+                        make_other_cam("Physic3rdPersonCamera", "3RD_PERS_2012"),
+                    ],
+                )],
             ),
         };
 
@@ -1177,11 +1708,12 @@ mod tests {
             version: 1,
             flags: 1,
             entries: vec![
-                make_entry(BML_INITPHASE, init_doc),
-                make_entry(BML_RENDERPIPELINE, rp_doc),
-                make_entry(BML_RENDERTARGETS, rt_doc),
-                make_entry(BML_DIRTPROPERTIES, dirt_doc),
+                make_entry(BML_INIT_PHASE, init_doc),
+                make_entry(BML_RENDER_PIPELINE, rp_doc),
+                make_entry(BML_RENDER_TARGETS, rt_doc),
+                make_entry(BML_DIRT_PROPERTIES, dirt_doc),
                 make_entry(r"DATA\PHYSICS\CARS.BML", physics_doc),
+                make_entry(BML_CAMERAS, cameras_doc),
             ],
         };
         serialize_mix(&archive).expect("serialize synthetic mix")
@@ -1203,6 +1735,7 @@ mod tests {
             shadow_quality: ShadowQualityPreset::Off,
             disable_water_drops: true,
             clean_car: true,
+            ..GameTweaksConfig::default()
         };
         let composed = compose_data_mix_bytes(&base, &all_tweaks).expect("compose all tweaks");
         let out_archive = parse_mix(&composed).expect("parse composed");
@@ -1210,7 +1743,7 @@ mod tests {
         // Physics payload must be untouched byte-for-byte.
         assert_eq!(out_archive.entries[4].payload, base_physics_payload);
 
-        let rp = find_bml_entry(&out_archive, BML_RENDERPIPELINE).expect("rp");
+        let rp = find_bml_entry(&out_archive, BML_RENDER_PIPELINE).expect("rp");
         let race = rp
             .root
             .children
@@ -1222,7 +1755,15 @@ mod tests {
             .iter()
             .filter_map(|c| c.get_attr("Name"))
             .collect();
-        assert_eq!(race_names, vec!["OpaqueStaticSection"]);
+        assert_eq!(
+            race_names,
+            vec![
+                "OpaqueStaticSection",
+                "GrassSection",
+                "FoliageSection",
+                "ParticlesLowRes",
+            ]
+        );
 
         let shadow_scene = rp
             .root
@@ -1240,7 +1781,7 @@ mod tests {
             .expect("WaterDrop scene");
         assert!(water_scene.children.is_empty());
 
-        let dirt = find_bml_entry(&out_archive, BML_DIRTPROPERTIES).expect("dirt");
+        let dirt = find_bml_entry(&out_archive, BML_DIRT_PROPERTIES).expect("dirt");
         for dt in &dirt.root.children {
             assert_eq!(dt.get_attr("timeToMaxDirt"), Some("99999"));
             assert_eq!(dt.get_attr("minSpeed"), Some("999"));
@@ -1261,7 +1802,7 @@ mod tests {
             };
             let bytes = compose_data_mix_bytes(&base, &t).expect("compose shadow preset");
             let arch = parse_mix(&bytes).expect("parse");
-            let rt = find_bml_entry(&arch, BML_RENDERTARGETS).expect("rt");
+            let rt = find_bml_entry(&arch, BML_RENDER_TARGETS).expect("rt");
             let s = rt
                 .root
                 .children
@@ -1549,6 +2090,7 @@ mod tests {
             shadow_quality: ShadowQualityPreset::Off,
             disable_water_drops: true,
             clean_car: true,
+            ..GameTweaksConfig::default()
         };
         let patched = compose_data_mix_bytes(&raw, &all_tweaks).expect("compose all tweaks");
         let patched_arch = parse_mix(&patched).expect("re-parse patched");
@@ -1733,7 +2275,7 @@ mod tests {
 
         let composed = compose_data_mix_bytes(&base, &unnormalized).expect("compose motion blur");
         let arch = parse_mix(&composed).expect("parse composed");
-        let rp = find_bml_entry(&arch, BML_RENDERPIPELINE).expect("rp");
+        let rp = find_bml_entry(&arch, BML_RENDER_PIPELINE).expect("rp");
         let race = rp
             .root
             .children
@@ -1755,7 +2297,7 @@ mod tests {
     fn mutate_render_pipeline_rejects_unnormalized_motion_blur_without_bloom() {
         let base = synthetic_data_mix_bytes(None, true);
         let arch = parse_mix(&base).expect("parse base");
-        let mut rp = find_bml_entry(&arch, BML_RENDERPIPELINE).expect("rp");
+        let mut rp = find_bml_entry(&arch, BML_RENDER_PIPELINE).expect("rp");
         let unnormalized = GameTweaksConfig {
             disable_motion_blur: true,
             disable_bloom: false,
@@ -1829,5 +2371,398 @@ mod tests {
             get_game_tweaks_status_with(&game_dir, vanilla_sha).expect("get legacy status");
         assert!(legacy_status.applied_tweaks.disable_motion_blur);
         assert!(!legacy_status.applied_tweaks.disable_bloom);
+    }
+
+    #[test]
+    fn v03x_9_key_tweaks_manifest_deserializes_with_v040_defaults() {
+        let guard = TempDirGuard::new("v03x_manifest_compat");
+        let (_, _, manifest_path) = tweaks_paths(guard.path());
+        fs::create_dir_all(manifest_path.parent().expect("parent")).expect("mkdir");
+        fs::write(
+            &manifest_path,
+            r#"{
+                "schemaVersion": 1,
+                "baseSource": "Vanilla",
+                "baseSha256": "aaaa",
+                "composedSha256": "bbbb",
+                "deployMode": "Hardlink",
+                "appliedTweaks": {
+                    "skipIntro": true,
+                    "disableBloom": false,
+                    "disableDof": false,
+                    "disableMotionBlur": false,
+                    "disableLensFlare": true,
+                    "disableVignetting": false,
+                    "shadowQuality": "High",
+                    "disableWaterDrops": false,
+                    "cleanCar": true
+                }
+            }"#,
+        )
+        .expect("write v0.3.x manifest");
+
+        let manifest = load_tweaks_manifest(guard.path())
+            .expect("load v0.3.x manifest")
+            .expect("manifest exists");
+        assert_eq!(manifest.schema_version, 1);
+        assert!(manifest.applied_tweaks.skip_intro);
+        assert!(manifest.applied_tweaks.disable_lens_flare);
+        assert_eq!(
+            manifest.applied_tweaks.shadow_quality,
+            ShadowQualityPreset::High
+        );
+        assert!(manifest.applied_tweaks.clean_car);
+        assert_eq!(manifest.applied_tweaks.cockpit_fov, CockpitFovPreset::Stock);
+        assert_eq!(
+            manifest.applied_tweaks.cockpit_head_inertia,
+            CockpitHeadInertiaPreset::Stock
+        );
+        assert_eq!(
+            manifest.applied_tweaks.reflections_quality,
+            ReflectionsQualityPreset::Stock
+        );
+        assert!(!manifest.applied_tweaks.disable_ground_grass);
+    }
+
+    #[test]
+    fn patch_allowlisted_bml_entry_rejects_physics_fxobj_and_env_performance() {
+        let base = synthetic_data_mix_bytes(None, true);
+        let mut archive = parse_mix(&base).expect("parse base");
+        for forbidden in [
+            r"DATA\PHYSICS\CARS.BML",
+            r"DATA\EFFECTS\TEST.FXOBJ",
+            r"DATA\ENV_PERFORMANCE.BML",
+        ] {
+            let err = patch_allowlisted_bml_entry(&mut archive, forbidden, |_doc| Ok(()))
+                .expect_err("non-allowlisted BML path must be rejected");
+            assert_eq!(err.code, ErrorCode::MixPatchFailed);
+        }
+    }
+
+    #[test]
+    fn cameras_fov_and_head_inertia_mutate_only_cockpit_2012_and_fail_closed() {
+        let base = synthetic_data_mix_bytes(None, true);
+
+        // Wide FOV + Dynamic Head Inertia
+        let wide_and_inertia = GameTweaksConfig {
+            cockpit_fov: CockpitFovPreset::Wide,
+            cockpit_head_inertia: CockpitHeadInertiaPreset::Dynamic,
+            ..GameTweaksConfig::default()
+        };
+        let composed =
+            compose_data_mix_bytes(&base, &wide_and_inertia).expect("compose wide + inertia");
+        let arch = parse_mix(&composed).expect("parse composed");
+        let cam_doc = find_bml_entry(&arch, BML_CAMERAS).expect("cameras bml");
+        let group = &cam_doc.root.children[0];
+
+        let mut checked_cockpit = 0usize;
+        let mut checked_negative = 0usize;
+        for cam in &group.children {
+            match cam.get_attr("m_szCameraName") {
+                Some("COCKPIT_2012" | "COCKPIT_2012_NEAR") => {
+                    checked_cockpit += 1;
+                    assert_eq!(cam.get_attr("m_fMovementPercentage"), Some("0.75"));
+                    assert_eq!(cam.get_attr("m_fSpeedTargetFactor"), Some("0.5"));
+                    assert_eq!(cam.get_attr("m_fSpeedTargetLinearity"), Some("1.0"));
+                    assert_eq!(cam.get_attr("m_bLookToApex"), Some("true"));
+
+                    let behav = cam
+                        .children
+                        .iter()
+                        .find(|c| c.get_attr("m_uiClassId") == Some("BehavSpeedToFocal"))
+                        .expect("BehavSpeedToFocal");
+                    assert_eq!(behav.get_attr("m_bEnabled"), Some("true"));
+                    assert_eq!(behav.get_attr("MinSpeed"), Some("10"));
+                    assert_eq!(behav.get_attr("MaxSpeed"), Some("160"));
+                    assert_eq!(behav.get_attr("MinSpeedFocal"), Some("66"));
+                    assert_eq!(behav.get_attr("MaxSpeedFocal"), Some("85"));
+
+                    let model_params: Vec<&BmlNode> = cam
+                        .children
+                        .iter()
+                        .filter(|c| c.name == "m_psModelParams")
+                        .collect();
+                    let expected_models = if cam.get_attr("m_szCameraName") == Some("COCKPIT_2012")
+                    {
+                        17
+                    } else {
+                        15
+                    };
+                    assert_eq!(model_params.len(), expected_models);
+                    for (idx, mp) in model_params.iter().enumerate() {
+                        let p = &mp.children[0];
+                        assert_eq!(p.get_attr("m_fMovementPercentage"), Some("0.75"));
+                        let expected_pos = format!("0.{idx},0.5,1.0");
+                        assert_eq!(p.get_attr("m_vLocalPos"), Some(expected_pos.as_str()));
+                    }
+                }
+                Some("BONNET" | "GROUND" | "3RD_PERS_2012") => {
+                    checked_negative += 1;
+                    assert_eq!(cam.get_attr("m_fMovementPercentage"), Some("0.2"));
+                    let behav = &cam.children[0];
+                    assert_eq!(behav.get_attr("m_bEnabled"), Some("false"));
+                    assert_eq!(behav.get_attr("MinSpeedFocal"), Some("55"));
+                    assert_eq!(behav.get_attr("MaxSpeedFocal"), Some("65"));
+                }
+                other => panic!("unexpected camera {other:?}"),
+            }
+        }
+        assert_eq!(checked_cockpit, 2);
+        assert_eq!(checked_negative, 3);
+
+        // ExtraWide FOV alone leaves head inertia untouched
+        let extrawide = GameTweaksConfig {
+            cockpit_fov: CockpitFovPreset::ExtraWide,
+            ..GameTweaksConfig::default()
+        };
+        let ew_bytes = compose_data_mix_bytes(&base, &extrawide).expect("compose extrawide");
+        let ew_arch = parse_mix(&ew_bytes).expect("parse extrawide");
+        let ew_cam = find_bml_entry(&ew_arch, BML_CAMERAS).expect("cameras");
+        for cam in ew_cam.root.children[0].children.iter().take(2) {
+            assert_eq!(cam.get_attr("m_fMovementPercentage"), Some("0.2"));
+            let behav = &cam.children[0];
+            assert_eq!(behav.get_attr("m_bEnabled"), Some("true"));
+            assert_eq!(behav.get_attr("MinSpeedFocal"), Some("70"));
+            assert_eq!(behav.get_attr("MaxSpeedFocal"), Some("90"));
+        }
+
+        // Fail closed when COCKPIT_2012_NEAR is missing
+        let mut missing_arch = parse_mix(&base).expect("parse");
+        patch_bml_entry(&mut missing_arch, BML_CAMERAS, |doc| {
+            doc.root.children[0]
+                .children
+                .retain(|c| c.get_attr("m_szCameraName") != Some("COCKPIT_2012_NEAR"));
+            Ok(())
+        })
+        .expect("strip near cam");
+        let missing_bytes = serialize_mix(&missing_arch).expect("serialize");
+        let err_missing = compose_data_mix_bytes(&missing_bytes, &extrawide)
+            .expect_err("missing COCKPIT_2012_NEAR must fail closed");
+        assert_eq!(err_missing.code, ErrorCode::MixPatchFailed);
+
+        // Fail closed when duplicate COCKPIT_2012 exists
+        let mut dup_arch = parse_mix(&base).expect("parse");
+        patch_bml_entry(&mut dup_arch, BML_CAMERAS, |doc| {
+            let dup = doc.root.children[0].children[0].clone();
+            doc.root.children[0].children.push(dup);
+            Ok(())
+        })
+        .expect("dup cockpit");
+        let dup_bytes = serialize_mix(&dup_arch).expect("serialize");
+        let err_dup = compose_data_mix_bytes(&dup_bytes, &extrawide)
+            .expect_err("duplicate COCKPIT_2012 must fail closed");
+        assert_eq!(err_dup.code, ErrorCode::MixPatchFailed);
+
+        // Fail closed when m_psModelParams count mismatches for Head Inertia
+        let mut bad_models_arch = parse_mix(&base).expect("parse");
+        patch_bml_entry(&mut bad_models_arch, BML_CAMERAS, |doc| {
+            doc.root.children[0].children[0].children.pop();
+            Ok(())
+        })
+        .expect("pop model param");
+        let bad_models_bytes = serialize_mix(&bad_models_arch).expect("serialize");
+        let err_models = compose_data_mix_bytes(
+            &bad_models_bytes,
+            &GameTweaksConfig {
+                cockpit_head_inertia: CockpitHeadInertiaPreset::Dynamic,
+                ..GameTweaksConfig::default()
+            },
+        )
+        .expect_err("wrong m_psModelParams count must fail closed");
+        assert_eq!(err_models.code, ErrorCode::MixPatchFailed);
+    }
+
+    #[test]
+    fn reflections_performance_5_rt_alone_combined_with_shadows_and_size_behaviour_mismatch() {
+        let base = synthetic_data_mix_bytes(None, true);
+
+        // Reflections Performance alone
+        let perf_only = GameTweaksConfig {
+            reflections_quality: ReflectionsQualityPreset::Performance,
+            ..GameTweaksConfig::default()
+        };
+        let composed = compose_data_mix_bytes(&base, &perf_only).expect("compose perf reflections");
+        let arch = parse_mix(&composed).expect("parse");
+        let rt = find_bml_entry(&arch, BML_RENDER_TARGETS).expect("rt");
+        let expect_dims = |group: &str, w: &str, h: &str| {
+            let node = rt
+                .root
+                .children
+                .iter()
+                .find(|c| c.get_attr("RenderTargetGroup") == Some(group))
+                .expect(group);
+            assert_eq!(
+                (node.get_attr("Width"), node.get_attr("Height")),
+                (Some(w), Some(h)),
+                "unexpected dims for {group}"
+            );
+        };
+        expect_dims("Shadow", "1792", "896");
+        expect_dims("LowResShadow", "512", "512");
+        expect_dims("Environment", "64", "64");
+        expect_dims("RearView", "128", "128");
+        expect_dims("BonnetReflection", "25", "25");
+        expect_dims("DynamicReflection", "16", "16");
+        expect_dims("RealTimeScreen", "256", "128");
+
+        // Combined with ShadowQualityPreset::Low in a single pass
+        let combined = GameTweaksConfig {
+            shadow_quality: ShadowQualityPreset::Low,
+            reflections_quality: ReflectionsQualityPreset::Performance,
+            ..GameTweaksConfig::default()
+        };
+        let comb_bytes = compose_data_mix_bytes(&base, &combined).expect("compose combined");
+        let comb_arch = parse_mix(&comb_bytes).expect("parse");
+        let comb_rt = find_bml_entry(&comb_arch, BML_RENDER_TARGETS).expect("rt");
+        let get_pair = |group: &str| {
+            let n = comb_rt
+                .root
+                .children
+                .iter()
+                .find(|c| c.get_attr("RenderTargetGroup") == Some(group))
+                .expect(group);
+            (n.get_attr("Width"), n.get_attr("Height"))
+        };
+        assert_eq!(get_pair("Shadow"), (Some("896"), Some("448")));
+        assert_eq!(get_pair("LowResShadow"), (Some("256"), Some("256")));
+        assert_eq!(get_pair("Environment"), (Some("64"), Some("64")));
+        assert_eq!(get_pair("RealTimeScreen"), (Some("256"), Some("128")));
+
+        // SizeBehaviour mismatch fails closed
+        let mut bad_sb_arch = parse_mix(&base).expect("parse");
+        patch_bml_entry(&mut bad_sb_arch, BML_RENDER_TARGETS, |doc| {
+            let bonnet = doc
+                .root
+                .children
+                .iter_mut()
+                .find(|c| c.get_attr("RenderTargetGroup") == Some("BonnetReflection"))
+                .expect("BonnetReflection");
+            bonnet.set_attr("SizeBehaviour", "AbsoluteValue")
+        })
+        .expect("mutate SizeBehaviour");
+        let bad_sb_bytes = serialize_mix(&bad_sb_arch).expect("serialize");
+        let err = compose_data_mix_bytes(&bad_sb_bytes, &perf_only)
+            .expect_err("SizeBehaviour mismatch must fail closed");
+        assert_eq!(err.code, ErrorCode::MixPatchFailed);
+    }
+
+    #[test]
+    fn disable_ground_grass_omits_grass_preserves_foliage_particles_physics_and_rejects_zero_removal()
+     {
+        let base = synthetic_data_mix_bytes(None, true);
+        let base_arch = parse_mix(&base).expect("parse base");
+        let base_physics_payload = base_arch.entries[4].payload.clone();
+
+        let grass_cfg = GameTweaksConfig {
+            disable_ground_grass: true,
+            ..GameTweaksConfig::default()
+        };
+        let composed = compose_data_mix_bytes(&base, &grass_cfg).expect("compose grass off");
+        let out_arch = parse_mix(&composed).expect("parse composed");
+        assert_eq!(out_arch.entries[4].payload, base_physics_payload);
+
+        let rp = find_bml_entry(&out_arch, BML_RENDER_PIPELINE).expect("rp");
+        let race = rp
+            .root
+            .children
+            .iter()
+            .find(|c| c.get_attr("Type") == Some("Race"))
+            .expect("Race");
+        let names: Vec<&str> = race
+            .children
+            .iter()
+            .filter_map(|c| c.get_attr("Name"))
+            .collect();
+        assert!(!names.contains(&"GrassSection"));
+        assert!(names.contains(&"FoliageSection"));
+        assert!(names.contains(&"ParticlesLowRes"));
+
+        // 0-removal error when GrassSection is already absent
+        let err_zero = compose_data_mix_bytes(&composed, &grass_cfg)
+            .expect_err("0 GrassSection removals must fail closed");
+        assert_eq!(err_zero.code, ErrorCode::MixPatchFailed);
+    }
+
+    #[test]
+    fn verify_post_patch_invariants_rejects_disabled_rt_missing_scene_and_missing_foliage_or_particles()
+     {
+        let base = synthetic_data_mix_bytes(None, true);
+
+        // 1. Enabled="false" on one of the 8 active groups (Environment)
+        let mut disabled_rt = parse_mix(&base).expect("parse");
+        patch_bml_entry(&mut disabled_rt, BML_RENDER_TARGETS, |doc| {
+            let env = doc
+                .root
+                .children
+                .iter_mut()
+                .find(|c| c.get_attr("RenderTargetGroup") == Some("Environment"))
+                .expect("Environment");
+            env.set_attr("Enabled", "false")
+        })
+        .expect("disable Environment");
+        assert_eq!(
+            verify_post_patch_invariants(&disabled_rt)
+                .expect_err("disabled Environment RT must fail")
+                .code,
+            ErrorCode::MixPatchFailed
+        );
+
+        // 2. Missing top-level <Scene Type="PhotoMode">
+        let mut missing_scene = parse_mix(&base).expect("parse");
+        patch_bml_entry(&mut missing_scene, BML_RENDER_PIPELINE, |doc| {
+            doc.root
+                .children
+                .retain(|c| c.get_attr("Type") != Some("PhotoMode"));
+            Ok(())
+        })
+        .expect("drop PhotoMode");
+        assert_eq!(
+            verify_post_patch_invariants(&missing_scene)
+                .expect_err("missing PhotoMode scene must fail")
+                .code,
+            ErrorCode::MixPatchFailed
+        );
+
+        // 3. Missing FoliageSection in Race
+        let mut missing_foliage = parse_mix(&base).expect("parse");
+        patch_bml_entry(&mut missing_foliage, BML_RENDER_PIPELINE, |doc| {
+            let race = doc
+                .root
+                .children
+                .iter_mut()
+                .find(|c| c.get_attr("Type") == Some("Race"))
+                .expect("Race");
+            race.children
+                .retain(|c| c.get_attr("Name") != Some("FoliageSection"));
+            Ok(())
+        })
+        .expect("drop FoliageSection");
+        assert_eq!(
+            verify_post_patch_invariants(&missing_foliage)
+                .expect_err("missing FoliageSection must fail")
+                .code,
+            ErrorCode::MixPatchFailed
+        );
+
+        // 4. Missing ParticlesLowRes in Race
+        let mut missing_particles = parse_mix(&base).expect("parse");
+        patch_bml_entry(&mut missing_particles, BML_RENDER_PIPELINE, |doc| {
+            let race = doc
+                .root
+                .children
+                .iter_mut()
+                .find(|c| c.get_attr("Type") == Some("Race"))
+                .expect("Race");
+            race.children
+                .retain(|c| c.get_attr("Name") != Some("ParticlesLowRes"));
+            Ok(())
+        })
+        .expect("drop ParticlesLowRes");
+        assert_eq!(
+            verify_post_patch_invariants(&missing_particles)
+                .expect_err("missing ParticlesLowRes must fail")
+                .code,
+            ErrorCode::MixPatchFailed
+        );
     }
 }
